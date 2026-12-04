@@ -50,19 +50,20 @@ namespace IpGuard {
             return new ModelDecision("unknown","网关模型未能识别，当前按锁定的出口保护");
         }
         static readonly string[] SelectedOptions={"--model","--settings","--setting-sources"};
-        static readonly string[] SwitchOptions={"-p","--print","-h","--help","-v","--version","--verbose","--ide","--strict-mcp-config","--no-session-persistence","--dangerously-skip-permissions","--allow-dangerously-skip-permissions","--include-partial-messages"};
+        static readonly string[] SwitchOptions={"-p","--print","-h","--help","-v","--version","--verbose","--ide","--strict-mcp-config","--no-session-persistence","--dangerously-skip-permissions","--allow-dangerously-skip-permissions","--include-partial-messages","-c","--continue","--fork-session"};
+        static readonly string[] OptionalValueOptions={"--resume","-r"};
         static readonly string[] ValueOptions={
             "--system-prompt","--append-system-prompt","--system-prompt-file","--append-system-prompt-file",
             "--json-schema","--output-format","--input-format","--permission-mode","--session-id","--name",
-            "--max-turns","--max-budget-usd","--thinking","--thinking-display","--effort","--resume",
+            "--max-turns","--max-budget-usd","--thinking","--thinking-display","--effort",
             "--resume-session-at","--permission-prompt-tool","--allowedTools","--allowed-tools",
             "--disallowedTools","--disallowed-tools","--tools","--mcp-config","--add-dir"
         };
-        internal static bool TakesValue(string name) {return SelectedOptions.Contains(name) || ValueOptions.Contains(name);}
+        internal static bool TakesValue(string name) {return SelectedOptions.Contains(name) || ValueOptions.Contains(name) || OptionalValueOptions.Contains(name);}
         internal static bool IsSwitch(string name) {return SwitchOptions.Contains(name);}
         internal static bool HasNextValue(string[] args,int index) {
-            // Bare --resume opens a picker instead of consuming the following option.
-            return index+1<args.Length && (args[index]!="--resume" || !args[index+1].StartsWith("-",StringComparison.Ordinal));
+            // Resume's optional value must not consume a following option.
+            return index+1<args.Length && (!OptionalValueOptions.Contains(args[index]) || !args[index+1].StartsWith("-",StringComparison.Ordinal));
         }
         internal static Dictionary<string,string> Options(string[] args) {
             var result=new Dictionary<string,string>(StringComparer.Ordinal);
@@ -71,8 +72,11 @@ namespace IpGuard {
                 if(!arg.StartsWith("-",StringComparison.Ordinal)) continue;
                 int separator=arg.IndexOf('=');string name=separator<0 ? arg : arg.Substring(0,separator);
                 if(IsSwitch(name) && separator<0) continue;
-                if(!TakesValue(name)) throw new InvalidDataException("启动选项需手动标记 API 类型。");
-                if(separator<0 && !HasNextValue(args,i)) throw new InvalidDataException("缺少启动选项值。");
+                if(!TakesValue(name)) throw new InvalidDataException("无法识别启动选项。");
+                if(separator<0 && !HasNextValue(args,i)) {
+                    if(OptionalValueOptions.Contains(name)) continue;
+                    throw new InvalidDataException("缺少启动选项值。");
+                }
                 if(SelectedOptions.Contains(name)) {
                     if(result.ContainsKey(name)) throw new InvalidDataException("启动选项重复。");
                     result.Add(name,separator<0 ? args[i+1] : arg.Substring(separator+1));
@@ -152,7 +156,8 @@ namespace IpGuard {
                     origin=uri.GetLeftPart(UriPartial.Authority);
                 }
                 return new ModelEvidence {apiBase=origin,model=model,cloud=Variables.Where(key=>key.StartsWith("CLAUDE_CODE_USE_",StringComparison.Ordinal)).Any(key=>Flag(env[key]))};
-            } catch(IOException) {return new ModelEvidence {unknown=true};}
+            } catch(InvalidDataException) {return new ModelEvidence {unknown=true};}
+            catch(IOException) {return new ModelEvidence {unknown=true};}
             catch(UnauthorizedAccessException) {return new ModelEvidence {unknown=true};}
             catch(ArgumentException) {return new ModelEvidence {unknown=true};}
             catch(InvalidOperationException) {return new ModelEvidence {unknown=true};}

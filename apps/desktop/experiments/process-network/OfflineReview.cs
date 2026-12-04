@@ -163,6 +163,18 @@ namespace IpGuard.ProcessNetwork {
             Check(config.apps.Count==0 && !config.commandProtection,"removing the last enhanced browser never starts a driver");
         }
         static void ModelCases() {
+            ModelEvidence unknownOptions=ClaudeCodeScope.Read(new[] {"claude.exe","--unknown-option","--model","deepseek-chat"});
+            Check(unknownOptions.unknown && !ClaudeCodeScope.Classify("auto",false,unknownOptions).Other,"unrecognized startup options keep automatic protection instead of requiring manual API marking");
+            foreach(string[] session in new[] {
+                new[] {"--continue"},new[] {"-c"},new[] {"--continue","--fork-session"},
+                new[] {"--resume"},new[] {"--resume","session-id"},new[] {"--resume=session-id"},
+                new[] {"-r"},new[] {"-r","session-id"},new[] {"-r=session-id"},new[] {"-r","session-id","--fork-session"}
+            }) {
+                string[] command=new[] {"claude.exe"}.Concat(session).Concat(new[] {"--model","deepseek-chat","--settings","custom.json"}).ToArray();
+                var selected=ClaudeCodeScope.Options(command);
+                Check(selected.Count==2 && selected["--model"]=="deepseek-chat" && selected["--settings"]=="custom.json","session options preserve automatic API detection: "+String.Join(" ",session));
+                Check(ClaudeProxySettings.SettingsIndex(command)==session.Length+3,"session options preserve proxy settings selection: "+String.Join(" ",session));
+            }
             var sdkOptions=ClaudeCodeScope.Options(new[] {
                 "claude.exe","--output-format","stream-json","--input-format","stream-json",
                 "--include-partial-messages","--thinking-display=summarized",
@@ -191,7 +203,7 @@ namespace IpGuard.ProcessNetwork {
             var resumedT3Options=ClaudeCodeScope.Options(resumedT3Args);
             Check(resumedT3Options.Count==t3Options.Count && resumedT3Options.All(option=>t3Options[option.Key]==option.Value),"T3 SDK continuation retains the selected model and original settings");
             Check(ClaudeProxySettings.SettingsIndex(resumedT3Args)==Array.IndexOf(resumedT3Args,"--settings"),"T3 SDK continuation locates the original settings for proxy injection");
-            Throws<InvalidDataException>(()=>ClaudeCodeScope.Options(new[] {"claude.exe","--resume","--model","claude-sonnet"}),"bare resume does not consume a model flag");
+            Check(ClaudeCodeScope.Options(new[] {"claude.exe","--resume","--model","claude-sonnet"})["--model"]=="claude-sonnet","bare resume does not consume a model flag");
             Check(ClaudeCodeScope.Options(new[] {"claude.exe","--","--model","deepseek-chat"}).Count==0,"model-like prompt text after end-of-options is not a model override");
             Check(!ClaudeCodeScope.Options(new[] {"claude.exe","--system-prompt","--model","deepseek-chat"}).ContainsKey("--model"),"a model-like system prompt value is not mistaken for a model flag");
             Check(ClaudeCodeScope.Options(new[] {"claude.exe","--system-prompt","--model","--model=claude-sonnet"})["--model"]=="claude-sonnet","real model flag follows unrelated option values");

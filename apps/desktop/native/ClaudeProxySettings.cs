@@ -24,10 +24,9 @@ namespace IpGuard {
                     found=i;if(equal<0) i++;
                 } else if(equal<0 && ClaudeCodeScope.TakesValue(name)) {
                     if(ClaudeCodeScope.HasNextValue(args,i)) i++;
-                } else if(equal<0 && !ClaudeCodeScope.IsSwitch(name) &&
-                    !new[] {"-r","--continue","-c","--fork-session"}.Contains(name) && i+1<args.Length &&
+                } else if(equal<0 && !ClaudeCodeScope.IsSwitch(name) && i+1<args.Length &&
                     (args[i+1]=="--settings" || args[i+1].StartsWith("--settings=",StringComparison.Ordinal))) {
-                    // shortcut: unknown option arity is ambiguous here; extend the shared grammar when that CLI option is supported.
+                    // An unrecognized option may consume the settings-looking token as its value.
                     throw new InvalidDataException("无法区分 "+name+" 的参数值与 --settings，请使用 "+name+"=值 的形式后重试。");
                 }
             }
