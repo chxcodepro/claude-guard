@@ -19,7 +19,7 @@ import { commandSchema, desktopChannels, rendererOrigin } from "@ip-guard/electr
 import type { Command, Reply, ClaudeState } from "@ip-guard/electron";
 
 import { BrowserBridge } from "./browser-bridge.ts";
-import { ClaudeIPv4 } from "./claude-ip.ts";
+import { ClaudeIP } from "./claude-ip.ts";
 import { CoffeeDiagnostics } from "./coffee.ts";
 import { NetworkPolicies } from "./network-policies.ts";
 import { setupPosixBrowser } from "./posix-browser.ts";
@@ -45,7 +45,7 @@ const origin = process.env.ELECTRON_RENDERER_URL;
 const devOrigin = origin ? parseLoopbackOrigin(origin) : null;
 if (origin && !devOrigin) throw new Error("Invalid renderer origin");
 const policies = new NetworkPolicies(),
-  probe = new ClaudeIPv4(),
+  probe = new ClaudeIP(),
   transport = () => session.fromPartition("ipguard-posix-upstream", { cache: false });
 const guard = new PosixGuard(probe, policies, (url) => transport().resolveProxy(url));
 const coffee = new CoffeeDiagnostics(probe),
@@ -108,9 +108,9 @@ async function action(command: Command): Promise<Reply> {
     case "check":
       return { snapshot: await guard.check() };
     case "ip:current": {
-      const result = await probe.check(command.sourceUrl);
+      const result = await probe.check(command.sourceUrl, command.ipv6);
       if (result.error || !result.ip) throw new Error(result.error || "未取得 IPv4");
-      return { ipv4: result.ip };
+      return { ip: result.ip };
     }
     case "lock":
       return { snapshot: await guard.lock(command.settings) };
@@ -284,6 +284,7 @@ async function start() {
   broker = await preparePosixBroker(guard, process.execPath, client);
   let wasReady = false;
   guard.on("snapshot", (snapshot) => {
+    coffee.setIpv6(snapshot.settings.ipv6);
     send(desktopChannels.update, snapshot);
     const finalState = !snapshot.checking && (snapshot.ready || snapshot.probe.phase === "failed");
     if (

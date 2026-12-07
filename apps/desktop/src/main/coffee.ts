@@ -7,9 +7,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 
 import type { CoffeeMetric, CoffeeReport } from "@ip-guard/electron";
-import { claudeIpv4Endpoint } from "@ip-guard/electron";
+import { claudeIpEndpoint } from "@ip-guard/electron";
 
-import type { ClaudeIPv4, ClaudeIPv4Result } from "#src/main/claude-ip.ts";
+import type { ClaudeIP, ClaudeIPResult } from "#src/main/claude-ip.ts";
 
 const coffeeUrl = "https://ip.net.coffee/claude/";
 const base = "https://ip.net.coffee";
@@ -71,16 +71,24 @@ const message = (error: unknown) =>
   error instanceof Error ? error.message.slice(0, 200) : "请求失败";
 
 export class CoffeeDiagnostics extends EventEmitter<{ update: [CoffeeReport] }> {
-  private readonly claude: ClaudeIPv4;
+  private readonly claude: ClaudeIP;
   private refreshAfterRun = false;
   private collectingIp = "";
-  constructor(claude: ClaudeIPv4) {
+  private ipv6 = false;
+  setIpv6(ipv6: boolean) {
+    if (this.ipv6 === ipv6) return;
+    this.ipv6 = ipv6;
+    this.report.claudeIp = "";
+    if (this.report.phase === "running") this.refreshAfterRun = true;
+    else this.refresh();
+  }
+  constructor(claude: ClaudeIP) {
     super();
     this.claude = claude;
     claude.on("update", (result) => this.applyClaude(result));
   }
-  private applyClaude(result: ClaudeIPv4Result) {
-    if (result.sourceUrl !== claudeIpv4Endpoint) return;
+  private applyClaude(result: ClaudeIPResult) {
+    if (result.sourceUrl !== claudeIpEndpoint || result.ipv6 !== this.ipv6) return;
     const changed = this.report.claudeIp !== result.ip;
     this.report.claudeIp = result.ip;
     const exits = this.report.groups.find((group) => group.id === "exits");
@@ -93,7 +101,7 @@ export class CoffeeDiagnostics extends EventEmitter<{ update: [CoffeeReport] }> 
         result.ip || "获取失败",
         result.ip ? "neutral" : "error",
         result.error ||
-          `IPv4 · ${new Date(result.checkedAt).toLocaleTimeString("zh-CN", { hour12: false })}`,
+          `${result.ipv6 ? "IPv6" : "IPv4"} · ${new Date(result.checkedAt).toLocaleTimeString("zh-CN", { hour12: false })}`,
       ),
     );
     this.setAvailability("claude", {
@@ -211,7 +219,7 @@ export class CoffeeDiagnostics extends EventEmitter<{ update: [CoffeeReport] }> 
       phase: "running",
       checkedAt: "",
       error: "",
-      claudeIp: this.claude.latest(claudeIpv4Endpoint)?.ip ?? "",
+      claudeIp: this.claude.latest(claudeIpEndpoint, this.ipv6)?.ip ?? "",
       claudeTimezone: "",
       groups: [],
     };
@@ -308,6 +316,12 @@ export class CoffeeDiagnostics extends EventEmitter<{ update: [CoffeeReport] }> 
   }
   private async ipv6Probe(id: string, label: string, url: string, trace = false) {
     try {
+      if (this.ipv6) {
+        const result = await this.claude.check(url, true);
+        if (!result.ip) throw new Error(result.error);
+        this.item("ipv6", metric(id, label, result.ip, "info", "经当前业务代理检测的 IPv6 出口"));
+        return;
+      }
       const response = await this.read(url, 8000, 6);
       if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
       const ip = trace
@@ -560,7 +574,7 @@ export class CoffeeDiagnostics extends EventEmitter<{ update: [CoffeeReport] }> 
     }
   }
   private async collect() {
-    const claude = this.claude.check(claudeIpv4Endpoint).then((result) => {
+    const claude = this.claude.check(claudeIpEndpoint, this.ipv6).then((result) => {
       this.collectingIp = result.ip;
       this.applyClaude(result);
       return result.ip;

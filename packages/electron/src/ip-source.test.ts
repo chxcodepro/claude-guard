@@ -1,21 +1,15 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { settingsSchema } from "./index.ts";
-import {
-  claudeIpv4Endpoint,
-  ipv4Sources,
-  ipv4SourceUrlSchema,
-  parseIpv4Response,
-} from "./ipv4-source.ts";
+import { claudeIpEndpoint, ipSources, ipSourceUrlSchema, parseIpResponse } from "./ip-source.ts";
 
 describe("IPv4 API sources", () => {
   it("retains Claude for deployed settings and accepts each HTTPS preset", () => {
-    expect(settingsSchema.parse({ expectedIps: ["8.8.8.8"], intervalSeconds: 5 }).ipv4Url).toBe(
-      claudeIpv4Endpoint,
+    expect(settingsSchema.parse({ expectedIps: ["8.8.8.8"], intervalSeconds: 5 }).ipUrl).toBe(
+      claudeIpEndpoint,
     );
-    for (const source of ipv4Sources)
-      expect(ipv4SourceUrlSchema.parse(source.url)).toBe(source.url);
-    expect(ipv4SourceUrlSchema.parse("https://example.com/api?format=json")).toBe(
+    for (const source of ipSources) expect(ipSourceUrlSchema.parse(source.url)).toBe(source.url);
+    expect(ipSourceUrlSchema.parse("https://example.com/api?format=json")).toBe(
       "https://example.com/api?format=json",
     );
   });
@@ -30,7 +24,7 @@ describe("IPv4 API sources", () => {
       "https://router.local/ip",
       "https://example.com/ip#secret",
     ])
-      expect(ipv4SourceUrlSchema.safeParse(url).success).toBe(false);
+      expect(ipSourceUrlSchema.safeParse(url).success).toBe(false);
   });
   it.each([
     "8.8.8.8\n",
@@ -42,7 +36,7 @@ describe("IPv4 API sources", () => {
     "fl=sample\nh=1.1.1.1\nip=8.8.8.8\nloc=US\n",
     "当前 IP：8.8.8.8  来自于：测试地区\n",
   ])("reads only the response's public IPv4: %s", (body) => {
-    expect(parseIpv4Response(body)).toBe("8.8.8.8");
+    expect(parseIpResponse(body)).toBe("8.8.8.8");
   });
   it.each([
     "",
@@ -54,6 +48,6 @@ describe("IPv4 API sources", () => {
     'callback({"ip":"8.8.8.8"})',
     "{bad JSON",
   ])("refuses ambiguous or unsupported data: %s", (body) => {
-    expect(() => parseIpv4Response(body)).toThrow();
+    expect(() => parseIpResponse(body)).toThrow();
   });
 });

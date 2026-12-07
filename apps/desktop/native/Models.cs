@@ -12,7 +12,8 @@ namespace IpGuard {
     public sealed class Settings {
         public List<string> expectedIps = new List<string>();
         public int intervalSeconds = BuildInfo.ProbeIntervalSeconds;
-        public string ipv4Url = BuildInfo.Endpoint;
+        public string ipUrl = BuildInfo.Endpoint;
+        public bool ipv6;
     }
     public sealed class Target {
         public string id;
@@ -54,7 +55,7 @@ namespace IpGuard {
                 c.settings.expectedIps=ip=="" ? new List<string>() : new List<string> {ip};
             }
             bool legacyLock=!fields.ContainsKey("rulesLocked");
-            bool migrate=legacyIp || legacyLock || !settings.ContainsKey("ipv4Url") || fields.ContainsKey("ipSource");
+            bool migrate=MigrateIpSettings(c.settings,settings) || legacyIp || legacyLock || fields.ContainsKey("ipSource");
             var originalApps=fields["apps"] as System.Collections.IList;
             if(originalApps==null || originalApps.Count!=c.apps.Count) throw new Exception("程序列表格式无效。");
             for(int i=0;i<c.apps.Count;i++) {
@@ -123,16 +124,38 @@ namespace IpGuard {
                 (b[0] == 198 && (b[1] == 18 || b[1] == 19 || (b[1] == 51 && b[2] == 100))) ||
                 (b[0] == 203 && b[1] == 0 && b[2] == 113));
         }
+        internal static bool MigrateIpSettings(Settings target,Dictionary<string,object> fields) {
+            object value;
+            if(fields.TryGetValue("ipv6",out value) && !(value is bool)) throw new Exception("IPv6 出口开关格式无效。");
+            if(fields.ContainsKey("ipUrl")) return !fields.ContainsKey("ipv6") || fields.ContainsKey("ipv4Url");
+            // Released settings persist ipv4Url. Save once to ipUrl with the original file in .bak.
+            if(fields.TryGetValue("ipv4Url",out value)) {
+                if(!(value is string)) throw new Exception("出口校验来源格式无效。");
+                target.ipUrl=(string)value;
+            }
+            return true;
+        }
+        public static bool PublicIP(string value,bool ipv6) {
+            if(!ipv6) return PublicV4(value);
+            IPAddress ip;
+            if(value==null || value.Contains("%") || !IPAddress.TryParse(value,out ip) || ip.AddressFamily!=AddressFamily.InterNetworkV6) return false;
+            byte[] b=ip.GetAddressBytes();
+            return (b[0]&0xe0)==0x20 &&
+                !(b[0]==0x20 && b[1]==0x01 && ((b[2]<=1) || (b[2]==0x0d && b[3]==0xb8))) &&
+                !(b[0]==0x20 && b[1]==0x02) &&
+                !(b[0]==0x3f && b[1]==0xff && b[2]<=0x0f);
+        }
         public static void Validate(Settings s,bool allowEmpty=false) {
             if (s == null) throw new Exception("请输入有效的防护规则。");
-            if(s.expectedIps==null || (!allowEmpty && s.expectedIps.Count==0) || s.expectedIps.Count>BuildInfo.MaxAllowedIps || s.expectedIps.Any(ip=>!PublicV4(ip))) throw new Exception("请填写 1–"+BuildInfo.MaxAllowedIps+" 个有效的公网 IPv4 地址。");
-            if(s.expectedIps.Distinct().Count()!=s.expectedIps.Count) throw new Exception("允许的公网 IPv4 地址有重复项。");
+            if(s.expectedIps==null || (!allowEmpty && s.expectedIps.Count==0) || s.expectedIps.Count>BuildInfo.MaxAllowedIps || s.expectedIps.Any(ip=>!PublicIP(ip,s.ipv6))) throw new Exception("请填写 1–"+BuildInfo.MaxAllowedIps+" 个有效的公网 "+(s.ipv6 ? "IPv6" : "IPv4")+" 地址。");
+            s.expectedIps=s.expectedIps.Select(ip=>IPAddress.Parse(ip).ToString()).ToList();
+            if(s.expectedIps.Distinct().Count()!=s.expectedIps.Count) throw new Exception("允许的公网 IP 地址有重复项。");
             if (s.intervalSeconds < 1 || s.intervalSeconds > 60) throw new Exception("检测间隔应为 1–60 秒。");
             Uri source;
-            if(String.IsNullOrWhiteSpace(s.ipv4Url) || s.ipv4Url.Length>2048 || !Uri.TryCreate(s.ipv4Url,UriKind.Absolute,out source) || source.Scheme!="https" || source.UserInfo!="" || s.ipv4Url.Contains("#")) throw new Exception("请使用公开 HTTPS API 网址，去掉账号、密码或锚点。");
+            if(String.IsNullOrWhiteSpace(s.ipUrl) || s.ipUrl.Length>2048 || !Uri.TryCreate(s.ipUrl,UriKind.Absolute,out source) || source.Scheme!="https" || source.UserInfo!="" || s.ipUrl.Contains("#")) throw new Exception("请使用公开 HTTPS API 网址，去掉账号、密码或锚点。");
             string host=source.DnsSafeHost.TrimEnd('.');
-            if(source.HostNameType==UriHostNameType.IPv4 ? !PublicV4(host) : source.HostNameType!=UriHostNameType.Dns || !Regex.IsMatch(host,@"^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$") || host.EndsWith(".localhost",StringComparison.OrdinalIgnoreCase) || host.EndsWith(".local",StringComparison.OrdinalIgnoreCase) || host.EndsWith(".internal",StringComparison.OrdinalIgnoreCase)) throw new Exception("请选择公开 IPv4 API 网址。");
-            s.ipv4Url=source.AbsoluteUri;
+            if(source.HostNameType==UriHostNameType.IPv4 ? !PublicV4(host) : source.HostNameType==UriHostNameType.IPv6 ? !PublicIP(host.Trim('[',']'),true) : source.HostNameType!=UriHostNameType.Dns || !Regex.IsMatch(host,@"^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$") || host.EndsWith(".localhost",StringComparison.OrdinalIgnoreCase) || host.EndsWith(".local",StringComparison.OrdinalIgnoreCase) || host.EndsWith(".internal",StringComparison.OrdinalIgnoreCase)) throw new Exception("请选择公开 HTTPS IP API 网址。");
+            s.ipUrl=source.AbsoluteUri;
         }
         public static void Validate(Target t, bool exists) {
             Guid id;

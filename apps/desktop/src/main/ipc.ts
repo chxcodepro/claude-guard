@@ -12,7 +12,7 @@ import {
 import type { Reply, Snapshot } from "@ip-guard/electron";
 
 import type { BrowserBridge } from "#src/main/browser-bridge.ts";
-import type { ClaudeIPv4 } from "#src/main/claude-ip.ts";
+import type { ClaudeIP } from "#src/main/claude-ip.ts";
 import { claudeStatus, stopClaudeTrees } from "#src/main/claude-processes.ts";
 import type { CoffeeDiagnostics } from "#src/main/coffee.ts";
 import type { FixedEgress } from "#src/main/fixed-egress.ts";
@@ -29,7 +29,7 @@ export const setupIpc = (
   devOrigin: string | null,
   guardian: Guardian,
   coffee: CoffeeDiagnostics,
-  claude: ClaudeIPv4,
+  claude: ClaudeIP,
   updates: ApplicationUpdates,
   fixedEgress: FixedEgress,
   proxyEnhancement: ProxyEnhancement,
@@ -44,6 +44,7 @@ export const setupIpc = (
   let configuringEgress = false;
   let configuringKernel = false;
   let configuringPolicy = false;
+  let configuringIp = false;
   const reconcileEgressFailure = async (error: unknown): Promise<Reply> => {
     let snapshot: Snapshot;
     try {
@@ -221,17 +222,18 @@ export const setupIpc = (
     }
     const verifyEnhancement = async () => {
       const snapshot = await guardian.request("status");
-      if (!snapshot.rulesLocked) throw new Error("请先锁定允许的公网 IPv4");
+      if (!snapshot.rulesLocked) throw new Error("请先锁定允许的公网 IP");
       if (snapshot.egress) throw new Error("请先关闭历史独立出口，再使用当前代理增强");
       await claude.useFixedProxy(proxyEnhancement.probeAddress);
       const checked = await guardian.request("check");
-      if (!checked.ready) throw new Error(checked.reason || "公网 IPv4 尚未通过校验");
+      if (!checked.ready) throw new Error(checked.reason || "公网 IP 尚未通过校验");
       if (!proxyEnhancement.sourceReady)
         throw new Error(proxyEnhancement.state.error || "等待代理来源复核");
       const verified = await proxyEnhancement.exit.check(
         checked.settings.expectedIps,
         proxyEnhancement.probeAddress,
         true,
+        checked.settings.ipv6,
       );
       if (!proxyEnhancement.sourceReady)
         throw new Error(proxyEnhancement.state.error || "等待代理来源复核");
@@ -470,10 +472,47 @@ export const setupIpc = (
         stoppingClaude = false;
       }
     }
-    if (command.action === "ip:current") {
-      const result = await claude.check(command.sourceUrl);
-      if (!result.ip) throw new Error(result.error);
-      return { ipv4: result.ip };
+    if (command.action === "ip:current" || command.action === "lock") {
+      if (configuringIp) throw new Error("出口设置或地址检测正在处理中");
+      configuringIp = true;
+      let original: Snapshot | undefined;
+      let releaseProbe: (() => void) | undefined;
+      try {
+        const snapshot = await guardian.request("status");
+        original = snapshot;
+        const ipv6 = command.action === "lock" ? command.settings.ipv6 : command.ipv6;
+        if (snapshot.rulesLocked && ipv6 !== snapshot.settings.ipv6)
+          throw new Error("请先取消 IP 锁定，再修改出口模式");
+        claude.invalidate();
+        await proxyEnhancement.setIpv6(ipv6);
+        await fixedEgress.setIpv6(ipv6, snapshot.egress);
+        if (snapshot.egress) await claude.useFixedProxy(fixedEgress.probeAddress);
+        else if (proxyEnhancement.routeActive)
+          await claude.useFixedProxy(proxyEnhancement.probeAddress);
+        else await claude.useSystemProxy();
+        if (command.action === "lock")
+          return { snapshot: await guardian.request("lock", { settings: command.settings }) };
+        releaseProbe = proxyEnhancement.permitProbeSource(command.sourceUrl);
+        const result = await claude.check(command.sourceUrl, ipv6);
+        if (!result.ip) throw new Error(result.error);
+        return { ip: result.ip };
+      } finally {
+        releaseProbe?.();
+        try {
+          const current = guardian.snapshot ?? original;
+          if (current) {
+            await proxyEnhancement.setIpv6(current.settings.ipv6);
+            await fixedEgress.setIpv6(current.settings.ipv6, current.egress);
+            if (current.egress) await claude.useFixedProxy(fixedEgress.probeAddress);
+            else if (proxyEnhancement.routeActive)
+              await claude.useFixedProxy(proxyEnhancement.probeAddress);
+            else await claude.useSystemProxy();
+            claude.invalidate();
+          }
+        } finally {
+          configuringIp = false;
+        }
+      }
     }
     if (command.action === "presets") return { presets: await claudePresets() };
     if (command.action === "desktop:relocate") {

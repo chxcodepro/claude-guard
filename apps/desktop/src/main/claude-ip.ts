@@ -5,22 +5,23 @@ import { session } from "electron";
 import type { Session } from "electron";
 
 import {
-  ipv4Attempts,
-  ipv4AttemptTimeoutMs,
-  ipv4ProbeTimeoutMs,
-  ipv4RetryDelayMs,
-  ipv4SourceUrlSchema,
-  parseIpv4Response,
+  ipAttempts,
+  ipAttemptTimeoutMs,
+  ipProbeTimeoutMs,
+  ipRetryDelayMs,
+  ipSourceUrlSchema,
+  parseIpResponse,
 } from "@ip-guard/electron";
 
 type ProbeStep = {
   label: string;
   status: string;
   detail: string;
-} & ({ step: "attempt"; attempt: number } | { step: "dns" | "ipv4" | "reconnect" });
-export type ProbeProgress = ProbeStep & { sourceUrl: string };
-export interface ClaudeIPv4Result {
+} & ({ step: "attempt"; attempt: number } | { step: "dns" | "ip" | "reconnect" });
+export type ProbeProgress = ProbeStep & { sourceUrl: string; ipv6: boolean };
+export interface ClaudeIPResult {
   sourceUrl: string;
+  ipv6: boolean;
   ip: string;
   error: string;
   checkedAt: string;
@@ -33,7 +34,7 @@ async function bounded<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   signal.throwIfAborted();
   let cancel: (() => void) | undefined;
   const aborted = new Promise<never>((_resolve, reject) => {
-    cancel = () => reject(new Error("公网 IPv4 检测超时或已取消"));
+    cancel = () => reject(new Error("公网 IP 检测超时或已取消"));
     signal.addEventListener("abort", cancel, { once: true });
   });
   try {
@@ -42,8 +43,8 @@ async function bounded<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
     if (cancel) signal.removeEventListener("abort", cancel);
   }
 }
-export class ClaudeIPv4 extends EventEmitter<{
-  update: [ClaudeIPv4Result];
+export class ClaudeIP extends EventEmitter<{
+  update: [ClaudeIPResult];
   progress: [ProbeProgress];
 }> {
   private readonly partition: string;
@@ -51,9 +52,9 @@ export class ClaudeIPv4 extends EventEmitter<{
     super();
     this.partition = partition;
   }
-  private readonly results = new Map<string, ClaudeIPv4Result>();
+  private readonly results = new Map<string, ClaudeIPResult>();
   private readonly progressBySource = new Map<string, ProbeProgress[]>();
-  private readonly pending = new Map<string, Promise<ClaudeIPv4Result>>();
+  private readonly pending = new Map<string, Promise<ClaudeIPResult>>();
   private abort = new AbortController();
   private readonly transports = new Map<string, Session>();
   private route = new AbortController();
@@ -65,7 +66,13 @@ export class ClaudeIPv4 extends EventEmitter<{
     this.route.abort();
     this.route = new AbortController();
   }
-  private async selectProxy(proxy: string | null) {
+  private selectingProxy: Promise<void> = Promise.resolve();
+  private selectProxy(proxy: string | null): Promise<void> {
+    const selected = this.selectingProxy.then(() => this.applyProxy(proxy));
+    this.selectingProxy = selected.catch(() => undefined);
+    return selected;
+  }
+  private async applyProxy(proxy: string | null) {
     if (this.proxy === proxy) return;
     this.route.abort();
     this.route = new AbortController();
@@ -88,60 +95,62 @@ export class ClaudeIPv4 extends EventEmitter<{
     this.route.abort();
     this.route = new AbortController();
   }
-  latest(sourceUrl: string) {
-    return this.results.get(sourceUrl);
+  latest(sourceUrl: string, ipv6 = false) {
+    return this.results.get(`${ipv6}|${sourceUrl}`);
   }
-  steps(sourceUrl: string) {
-    return this.progressBySource.get(sourceUrl) ?? [];
+  steps(sourceUrl: string, ipv6 = false) {
+    return this.progressBySource.get(`${ipv6}|${sourceUrl}`) ?? [];
   }
-  private progress(sourceUrl: string, value: ProbeStep) {
-    const steps = this.steps(sourceUrl);
-    const progress = { ...value, sourceUrl };
+  private progress(sourceUrl: string, ipv6: boolean, value: ProbeStep) {
+    const steps = this.steps(sourceUrl, ipv6);
+    const progress = { ...value, sourceUrl, ipv6 };
     const index = steps.findIndex((step) => step.step === value.step);
     if (index < 0) steps.push(progress);
     else steps[index] = progress;
     this.emit("progress", progress);
   }
-  check(input: string): Promise<ClaudeIPv4Result> {
-    const sourceUrl = ipv4SourceUrlSchema.parse(input);
-    const existing = this.pending.get(sourceUrl);
+  check(input: string, ipv6 = false): Promise<ClaudeIPResult> {
+    const sourceUrl = ipSourceUrlSchema.parse(input);
+    const key = `${ipv6}|${sourceUrl}`;
+    const existing = this.pending.get(key);
     if (existing) return existing;
-    this.progressBySource.set(sourceUrl, []);
-    const pending = this.read(sourceUrl)
+    this.progressBySource.set(key, []);
+    const pending = this.read(sourceUrl, ipv6)
       .then((result) => {
-        this.results.set(sourceUrl, result);
+        this.results.set(key, result);
         this.emit("update", result);
         return result;
       })
       .finally(() => {
-        this.pending.delete(sourceUrl);
+        this.pending.delete(key);
       });
-    this.pending.set(sourceUrl, pending);
+    this.pending.set(key, pending);
     return pending;
   }
   stop() {
     this.abort.abort();
   }
-  private async read(sourceUrl: string): Promise<ClaudeIPv4Result> {
+  private async read(sourceUrl: string, ipv6: boolean): Promise<ClaudeIPResult> {
+    const family = ipv6 ? "IPv6" : "IPv4";
     const started = performance.now();
-    const progress = (value: ProbeStep) => this.progress(sourceUrl, value);
+    const progress = (value: ProbeStep) => this.progress(sourceUrl, ipv6, value);
     const hostname = new URL(sourceUrl).hostname;
     const lifetime = AbortSignal.any([
       this.abort.signal,
       this.route.signal,
-      AbortSignal.timeout(ipv4ProbeTimeoutMs - 1000),
+      AbortSignal.timeout(ipProbeTimeoutMs - 1000),
     ]);
     let status = 0,
       adapter = "",
       retries = 0;
     try {
-      let transport = this.transports.get(sourceUrl);
+      let transport = this.transports.get(`${ipv6}|${sourceUrl}`);
       const fresh = !transport;
       if (!transport) {
         transport = session.fromPartition(`${this.partition}-${this.transports.size}`, {
           cache: false,
         });
-        this.transports.set(sourceUrl, transport);
+        this.transports.set(`${ipv6}|${sourceUrl}`, transport);
       }
       if (fresh && typeof this.proxy === "string")
         await bounded(
@@ -155,14 +164,14 @@ export class ClaudeIPv4 extends EventEmitter<{
       while (true) {
         const attempt = new AbortController();
         const signal = AbortSignal.any([lifetime, attempt.signal]);
-        const timer = setTimeout(() => attempt.abort(), ipv4AttemptTimeoutMs);
+        const timer = setTimeout(() => attempt.abort(), ipAttemptTimeoutMs);
         try {
           signal.throwIfAborted();
           progress({
             step: "attempt",
-            label: "IPv4 检测",
+            label: `${family} 检测`,
             status: "running",
-            detail: `第 ${retries + 1}/${ipv4Attempts} 次`,
+            detail: `第 ${retries + 1}/${ipAttempts} 次`,
             attempt: retries + 1,
           });
           if (this.proxy === undefined) throw new Error(this.proxyError);
@@ -185,7 +194,7 @@ export class ClaudeIPv4 extends EventEmitter<{
           else {
             try {
               const host = await bounded(
-                transport.resolveHost(hostname, { queryType: "A" }),
+                transport.resolveHost(hostname, { queryType: ipv6 ? "AAAA" : "A" }),
                 signal,
               );
               progress({
@@ -205,8 +214,8 @@ export class ClaudeIPv4 extends EventEmitter<{
             }
           }
           progress({
-            step: "ipv4",
-            label: "公网 IPv4",
+            step: "ip",
+            label: `公网 ${family}`,
             status: "running",
             detail: adapter,
           });
@@ -220,9 +229,9 @@ export class ClaudeIPv4 extends EventEmitter<{
             signal,
           );
           status = response.status;
-          if (status !== 200) throw new Error(`IPv4 接口返回 HTTP ${status}`);
+          if (status !== 200) throw new Error(`${family} 接口返回 HTTP ${status}`);
           const reader = response.body?.getReader();
-          if (!reader) throw new Error("IPv4 接口响应为空");
+          if (!reader) throw new Error(`${family} 接口响应为空`);
           const decoder = new TextDecoder();
           let body = "",
             bytes = 0;
@@ -231,14 +240,14 @@ export class ClaudeIPv4 extends EventEmitter<{
               const chunk = await bounded(reader.read(), signal);
               if (chunk.done) break;
               bytes += chunk.value.byteLength;
-              if (bytes > 32768) throw new Error("IPv4 接口响应超过 32 KB");
+              if (bytes > 32768) throw new Error(`${family} 接口响应超过 32 KB`);
               body += decoder.decode(chunk.value, { stream: true });
             }
             body += decoder.decode();
           } finally {
             void reader.cancel().catch(() => undefined);
           }
-          const ip = parseIpv4Response(body);
+          const ip = parseIpResponse(body, ipv6);
           if (retries)
             progress({
               step: "reconnect",
@@ -246,9 +255,10 @@ export class ClaudeIPv4 extends EventEmitter<{
               status: "ok",
               detail: "连接已恢复",
             });
-          progress({ step: "ipv4", label: "公网 IPv4", status: "ok", detail: ip });
+          progress({ step: "ip", label: `公网 ${family}`, status: "ok", detail: ip });
           return {
             sourceUrl,
+            ipv6,
             ip,
             error: "",
             checkedAt: new Date().toISOString(),
@@ -262,19 +272,19 @@ export class ClaudeIPv4 extends EventEmitter<{
             ? "单次检测超时（4.5 秒）"
             : error instanceof Error
               ? error.message
-              : "未取得公网 IPv4";
-          if (retries === ipv4Attempts - 1)
-            throw new Error(`${ipv4Attempts} 次检测均未取得公网 IPv4 · ${detail}`);
+              : `未取得公网 ${family}`;
+          if (retries === ipAttempts - 1)
+            throw new Error(`${ipAttempts} 次检测均未取得公网 ${family} · ${detail}`);
           retries++;
           progress({
             step: "reconnect",
-            label: "IPv4 重试",
+            label: `${family} 重试`,
             status: "running",
-            detail: `第 ${retries + 1}/${ipv4Attempts} 次 · 上次未取得公网 IPv4`,
+            detail: `第 ${retries + 1}/${ipAttempts} 次 · 上次未取得公网 ${family}`,
           });
           clearTimeout(timer);
           attempt.abort();
-          await delay(ipv4RetryDelayMs, undefined, { signal: lifetime });
+          await delay(ipRetryDelayMs, undefined, { signal: lifetime });
         } finally {
           clearTimeout(timer);
           attempt.abort();
@@ -289,16 +299,17 @@ export class ClaudeIPv4 extends EventEmitter<{
           detail: "检测暂不可用",
         });
       const detail = this.abort.signal.aborted
-        ? "公网 IPv4 检测已取消"
+        ? `公网 ${family} 检测已取消`
         : this.proxy === undefined
           ? this.proxyError
           : lifetime.aborted
-            ? "三次 IPv4 检测等待超时，请确认代理/网络已连接后重试"
+            ? `三次 ${family} 检测等待超时，请确认代理/网络已连接后重试`
             : error instanceof Error
               ? error.message
-              : "公网 IPv4 检测失败";
+              : `公网 ${family} 检测失败`;
       return {
         sourceUrl,
+        ipv6,
         ip: "",
         error: detail,
         checkedAt: new Date().toISOString(),

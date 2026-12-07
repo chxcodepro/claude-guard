@@ -14,8 +14,8 @@ export type { CommandProtection } from "./command-protection.ts";
 
 import { extensionVersionSchema } from "./extension-version.ts";
 import { egressPolicySchema, egressStateSchema } from "./fixed-egress.ts";
-import { allowedIpsSchema, ipv4Attempts } from "./ipv4-policy.ts";
-import { claudeIpv4Endpoint, ipv4SourceUrlSchema } from "./ipv4-source.ts";
+import { allowedIpsSchema, ipAttempts } from "./ip-policy.ts";
+import { claudeIpEndpoint, ipSourceUrlSchema } from "./ip-source.ts";
 import {
   networkPolicySchema,
   networkPolicyStateSchema,
@@ -37,29 +37,33 @@ export type {
   KernelNetworkPolicy,
 } from "./network-policy.ts";
 export {
-  claudeIpv4Endpoint,
-  ipv4Sources,
-  ipv4SourceUrlSchema,
-  parseIpv4Response,
-} from "./ipv4-source.ts";
+  claudeIpEndpoint,
+  ipSources,
+  ipv6Sources,
+  ipSourceUrlSchema,
+  parseIpResponse,
+} from "./ip-source.ts";
 export { egressPolicySchema } from "./fixed-egress.ts";
 export type { EgressPolicy, EgressState } from "./fixed-egress.ts";
 export {
-  ipv4IntervalSeconds,
-  ipv4RetryDelayMs,
-  ipv4Attempts,
-  ipv4AttemptTimeoutMs,
-  ipv4ProbeTimeoutMs,
+  ipIntervalSeconds,
+  ipRetryDelayMs,
+  ipAttempts,
+  ipAttemptTimeoutMs,
+  ipProbeTimeoutMs,
   maxAllowedIps,
   publicIPv4Schema,
-} from "./ipv4-policy.ts";
+  publicIPv6Schema,
+  publicIpSchema,
+  exitIpSchema,
+} from "./ip-policy.ts";
 export { formatIPText } from "./ip-display.ts";
 export { programProtectionStatus } from "./program-protection-status.ts";
 export { extensionVersionSchema, isNewerExtensionVersion } from "./extension-version.ts";
 export { claudeDesktopFamilies, isClaudeDesktopPath } from "./claude-desktop.ts";
 
-export const nativeVersion = "0.15.14";
-export const nativeProtocol = 22;
+export const nativeVersion = "0.16.0";
+export const nativeProtocol = 23;
 export const browserExtensionId = "blmgamidelconfabgilaacbkokomegep";
 export const browserHostName = "com.ipguard.browser";
 export const browserStateSchema = z
@@ -68,10 +72,10 @@ export const browserStateSchema = z
     appVersion: z.string(),
     latestExtensionVersion: extensionVersionSchema.optional(),
     phase: z.enum(["allowed", "blocked", "offline", "unlocked", "checking"]),
-    currentIp: z.union([z.literal(""), z.ipv4()]),
+    currentIp: z.union([z.literal(""), z.ipv4(), z.ipv6()]),
     expectedIps: allowedIpsSchema.optional(),
     // Released protocol-1 extensions and hosts still exchange a single address.
-    expectedIp: z.union([z.literal(""), z.ipv4()]).optional(),
+    expectedIp: z.union([z.literal(""), z.ipv4(), z.ipv6()]).optional(),
     checkedAt: z.string(),
     reason: z.string(),
   })
@@ -84,7 +88,7 @@ export const browserStateSchema = z
     (value) =>
       value.phase !== "allowed" ||
       (value.currentIp !== "" && value.expectedIps.includes(value.currentIp)),
-    { message: "Invalid IPv4 permission" },
+    { message: "Invalid IP permission" },
   );
 export type BrowserState = z.infer<typeof browserStateSchema>;
 export const extensionStatusSchema = z.object({
@@ -165,11 +169,21 @@ export const updateStateSchema = z.object({
 export type UpdateState = z.infer<typeof updateStateSchema>;
 export const ipv4Schema = z.ipv4();
 export const ipv6Schema = z.ipv6();
-export const settingsSchema = z.object({
-  expectedIps: allowedIpsSchema.refine((ips) => ips.length > 0, "请至少填写一个公网 IPv4"),
-  intervalSeconds: z.number().int().min(1).max(60),
-  ipv4Url: ipv4SourceUrlSchema.default(claudeIpv4Endpoint),
-});
+const storedSettingsSchema = z
+  .object({
+    expectedIps: allowedIpsSchema,
+    intervalSeconds: z.number().int().min(1).max(60),
+    ipUrl: ipSourceUrlSchema.default(claudeIpEndpoint),
+    ipv6: z.boolean().default(false),
+  })
+  .refine((value) => value.expectedIps.every((ip) => ip.includes(":") === value.ipv6), {
+    message: "允许地址须与出口模式一致：IPv6 开关开启时填写公网 IPv6，关闭时填写公网 IPv4",
+    path: ["expectedIps"],
+  });
+export const settingsSchema = storedSettingsSchema.refine(
+  (value) => value.expectedIps.length > 0,
+  "请至少填写一个公网 IP",
+);
 export const appSchema = z.object({
   id: z.uuid(),
   name: z.string().min(1).max(100),
@@ -194,7 +208,7 @@ export const adapterSchema = z.object({
 });
 export const probeStateSchema = z.object({
   round: z.number().int().nonnegative(),
-  attempt: z.number().int().min(0).max(ipv4Attempts),
+  attempt: z.number().int().min(0).max(ipAttempts),
   phase: z.enum(["idle", "checking", "passed", "failed"]),
 });
 export type ProbeState = z.infer<typeof probeStateSchema>;
@@ -226,7 +240,7 @@ export const snapshotSchema = z.object({
   probe: probeStateSchema,
   networkIssue: z.enum(["idle", "checking", "ip_changed", "ip_unavailable", "enforcement_failed"]),
   nativeVersion: z.literal(nativeVersion),
-  ipSource: ipv4SourceUrlSchema,
+  ipSource: ipSourceUrlSchema,
   currentIp: z.string(),
   adapter: z.string(),
   lastChecked: z.string(),
@@ -240,11 +254,7 @@ export const snapshotSchema = z.object({
   networkAdapters: z.array(adapterSchema),
   watchedAdapter: adapterSchema,
   networkAdapterId: z.string(),
-  settings: z.object({
-    expectedIps: allowedIpsSchema,
-    intervalSeconds: z.number().int().min(1).max(60),
-    ipv4Url: ipv4SourceUrlSchema.default(claudeIpv4Endpoint),
-  }),
+  settings: storedSettingsSchema,
   apps: z.array(
     appSchema.extend({
       pathIssue: z.string(),
@@ -293,7 +303,7 @@ export const commandSchema = z.discriminatedUnion("action", [
     id: z.uuid(),
     scope: z.enum(["auto", "claude", "other"]),
   }),
-  z.object({ action: z.literal("ip:current"), sourceUrl: ipv4SourceUrlSchema }),
+  z.object({ action: z.literal("ip:current"), sourceUrl: ipSourceUrlSchema, ipv6: z.boolean() }),
   z.object({ action: z.literal("claude:status") }),
   z.object({ action: z.literal("claude:stop") }),
   z.object({ action: z.literal("logs") }),
@@ -321,7 +331,7 @@ export const replySchema = z.object({
   cancelled: z.boolean().optional(),
   diagnostics: coffeeReportSchema.optional(),
   presets: z.array(appPresetSchema).optional(),
-  ipv4: ipv4Schema.optional(),
+  ip: z.union([z.ipv4(), z.ipv6()]).optional(),
   claude: claudeStateSchema.optional(),
   appUpdate: updateStateSchema.optional(),
 });

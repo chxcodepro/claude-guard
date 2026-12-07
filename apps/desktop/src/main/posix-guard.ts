@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { copyFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Server, Socket } from "node:net";
 import path from "node:path";
@@ -9,8 +10,8 @@ import { z } from "zod";
 import {
   appSchema,
   initialCommandProtection,
-  ipv4IntervalSeconds,
-  claudeIpv4Endpoint,
+  ipIntervalSeconds,
+  claudeIpEndpoint,
   nativeVersion,
   snapshotSchema,
   settingsSchema,
@@ -18,7 +19,7 @@ import {
 } from "@ip-guard/electron";
 import type { ProtectedApp, Settings, Snapshot, ProxySettings } from "@ip-guard/electron";
 
-import type { ClaudeIPv4Result, ProbeProgress } from "./claude-ip.ts";
+import type { ClaudeIPResult, ProbeProgress } from "./claude-ip.ts";
 import { acceptHttpProxy, ProxyRequestError } from "./http-proxy.ts";
 import type { NetworkPolicies } from "./network-policies.ts";
 import { launcherPath } from "./posix-launch.ts";
@@ -51,7 +52,10 @@ type SessionRecord = {
 };
 interface PosixProbe {
   on(event: "progress", listener: (value: ProbeProgress) => void): unknown;
-  check(source: string): Promise<Pick<ClaudeIPv4Result, "ip" | "error" | "checkedAt" | "adapter">>;
+  check(
+    source: string,
+    ipv6?: boolean,
+  ): Promise<Pick<ClaudeIPResult, "ip" | "error" | "checkedAt" | "adapter">>;
   stop(): void;
   invalidate(): void;
   useFixedProxy(address: string): Promise<void>;
@@ -64,8 +68,9 @@ export class PosixGuard extends EventEmitter<{ snapshot: [Snapshot]; identity: [
     locked: false,
     settings: {
       expectedIps: [],
-      intervalSeconds: ipv4IntervalSeconds,
-      ipv4Url: claudeIpv4Endpoint,
+      intervalSeconds: ipIntervalSeconds,
+      ipUrl: claudeIpEndpoint,
+      ipv6: false,
     },
     apps: [],
     adapterId: "",
@@ -100,11 +105,11 @@ export class PosixGuard extends EventEmitter<{ snapshot: [Snapshot]; identity: [
     probe: { round: 0, attempt: 0, phase: "idle" },
     networkIssue: "idle",
     nativeVersion,
-    ipSource: claudeIpv4Endpoint,
+    ipSource: claudeIpEndpoint,
     currentIp: "",
     adapter: "",
     lastChecked: "",
-    reason: "请锁定允许的 IPv4",
+    reason: "请锁定允许的 IP",
     detection: "受管代理基础防护",
     running: [],
     otherModelRunning: [],
@@ -116,8 +121,9 @@ export class PosixGuard extends EventEmitter<{ snapshot: [Snapshot]; identity: [
     networkAdapterId: "",
     settings: {
       expectedIps: [],
-      intervalSeconds: ipv4IntervalSeconds,
-      ipv4Url: claudeIpv4Endpoint,
+      intervalSeconds: ipIntervalSeconds,
+      ipUrl: claudeIpEndpoint,
+      ipv6: false,
     },
     apps: [],
     logs: [],
@@ -135,9 +141,13 @@ export class PosixGuard extends EventEmitter<{ snapshot: [Snapshot]; identity: [
     this.policies = policies;
     this.resolveProxy = resolveProxy;
     probe.on("progress", (progress) => {
-      if (progress.sourceUrl !== this.data.settings.ipv4Url) return;
+      if (
+        progress.sourceUrl !== this.data.settings.ipUrl ||
+        progress.ipv6 !== this.data.settings.ipv6
+      )
+        return;
       if (progress.step === "attempt") this.snapshot.probe.attempt = progress.attempt;
-      if (progress.step === "reconnect") this.pause("正在重试 IPv4 校验");
+      if (progress.step === "reconnect") this.pause("正在重试 IP 校验");
       this.publish();
     });
   }
@@ -153,7 +163,7 @@ export class PosixGuard extends EventEmitter<{ snapshot: [Snapshot]; identity: [
   private publish() {
     this.snapshot.rulesLocked = this.data.locked;
     this.snapshot.settings = this.data.settings;
-    this.snapshot.ipSource = this.data.settings.ipv4Url;
+    this.snapshot.ipSource = this.data.settings.ipUrl;
     this.snapshot.apps = this.data.apps.map((target) => ({
       ...target,
       pathIssue: "",
@@ -185,7 +195,29 @@ export class PosixGuard extends EventEmitter<{ snapshot: [Snapshot]; identity: [
   async initialize() {
     try {
       const saved = await readOptionalJson(file());
-      if (saved !== undefined) this.data = configurationSchema.parse(saved);
+      if (saved !== undefined) {
+        const original = z.object({ settings: z.record(z.string(), z.unknown()) }).parse(saved);
+        const legacy =
+          !Object.hasOwn(original.settings, "ipUrl") ||
+          !Object.hasOwn(original.settings, "ipv6") ||
+          Object.hasOwn(original.settings, "ipv4Url");
+        const input = z.record(z.string(), z.unknown()).parse(saved);
+        this.data = configurationSchema.parse({
+          ...input,
+          settings: {
+            ...original.settings,
+            ipUrl: Object.hasOwn(original.settings, "ipUrl")
+              ? original.settings.ipUrl
+              : Object.hasOwn(original.settings, "ipv4Url")
+                ? original.settings.ipv4Url
+                : claudeIpEndpoint,
+          },
+        });
+        if (legacy) {
+          await copyFile(file(), file() + ".bak");
+          await this.save(this.data);
+        }
+      }
     } catch {
       this.error = "配置读取失败，原文件保留。请备份并修复 settings.json 后重启。";
       this.snapshot.reason = this.error;
@@ -226,10 +258,10 @@ export class PosixGuard extends EventEmitter<{ snapshot: [Snapshot]; identity: [
     const route =
       this.data.proxy.mode === "manual"
         ? this.data.proxy.address
-        : await this.resolveProxy(this.data.settings.ipv4Url);
+        : await this.resolveProxy(this.data.settings.ipUrl);
     const fingerprint = JSON.stringify([interfaces, adapters, route]);
     if (this.network && this.network !== fingerprint) {
-      this.pause("网络发生变化，正在复核 IPv4");
+      this.pause("网络发生变化，正在复核 IP");
       void this.recheck();
     }
     this.network = fingerprint;
@@ -269,7 +301,7 @@ export class PosixGuard extends EventEmitter<{ snapshot: [Snapshot]; identity: [
     this.snapshot.probe = { round: this.snapshot.probe.round + 1, attempt: 1, phase: "checking" };
     this.publish();
     try {
-      const value = await this.probe.check(this.data.settings.ipv4Url);
+      const value = await this.probe.check(this.data.settings.ipUrl, this.data.settings.ipv6);
       if (epoch !== this.epoch) return this.snapshot;
       const before = this.snapshot.ready;
       this.snapshot.currentIp = value.ip;
@@ -283,13 +315,13 @@ export class PosixGuard extends EventEmitter<{ snapshot: [Snapshot]; identity: [
         this.data.settings.expectedIps.includes(value.ip);
       if (allowed) {
         this.snapshot.ready = true;
-        this.snapshot.reason = "IPv4 命中允许列表";
+        this.snapshot.reason = "IP 命中允许列表";
         this.snapshot.networkIssue = "idle";
       } else {
         this.pause(
           this.error ||
             value.error ||
-            (!this.data.locked ? "请锁定允许的 IPv4" : "公网 IPv4 未命中允许列表"),
+            (!this.data.locked ? "请锁定允许的 IP" : "公网 IP 未命中允许列表"),
         );
         this.snapshot.networkIssue = value.ip ? "ip_changed" : "ip_unavailable";
       }
@@ -307,13 +339,14 @@ export class PosixGuard extends EventEmitter<{ snapshot: [Snapshot]; identity: [
   }
   async lock(settings: Settings) {
     if (this.data.locked) throw new Error("请先取消锁定");
-    this.pause("正在应用允许的 IPv4");
+    this.pause("正在应用允许的 IP");
+    this.probe.invalidate();
     await this.save({ ...this.data, settings: settingsSchema.parse(settings), locked: true });
     return this.recheck();
   }
   async unlock() {
     this.stopSessions();
-    this.pause("IPv4 未锁定");
+    this.pause("IP 未锁定");
     await this.save({ ...this.data, locked: false });
     return this.snapshot;
   }
@@ -344,7 +377,7 @@ export class PosixGuard extends EventEmitter<{ snapshot: [Snapshot]; identity: [
   }
   async protect(id: string, enabled: boolean) {
     this.target(id);
-    if (enabled && !this.data.locked) throw new Error("请先锁定 IPv4");
+    if (enabled && !this.data.locked) throw new Error("请先锁定 IP");
     this.stopSessions(id);
     await this.save({
       ...this.data,

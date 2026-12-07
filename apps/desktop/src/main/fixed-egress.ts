@@ -11,7 +11,7 @@ import { z } from "zod";
 import type { EgressPolicy, EgressState } from "@ip-guard/electron";
 import { egressPolicySchema } from "@ip-guard/electron";
 
-import type { ClaudeIPv4 } from "./claude-ip.ts";
+import type { ClaudeIP } from "./claude-ip.ts";
 import { coreConfiguration, snapshotV2rayNode } from "./egress-config.ts";
 import { guardDataDirectory } from "./guard-data.ts";
 import { nativePath } from "./guardian.ts";
@@ -45,8 +45,20 @@ function listen(server: Server, port: number): Promise<number> {
 }
 
 export class FixedEgress {
+  private ipv6 = false;
+  private modeChange: Promise<void> = Promise.resolve();
+  setIpv6(ipv6: boolean, policy: EgressPolicy | null | undefined): Promise<void> {
+    const change = this.modeChange.then(() => this.applyIpv6(ipv6, policy));
+    this.modeChange = change.catch(() => undefined);
+    return change;
+  }
+  private async applyIpv6(ipv6: boolean, policy: EgressPolicy | null | undefined) {
+    if (this.ipv6 === ipv6) return;
+    this.ipv6 = ipv6;
+    if (policy) await this.retry(policy);
+  }
   probeAddress = "";
-  private readonly claude: ClaudeIPv4;
+  private readonly claude: ClaudeIP;
   state: EgressState = { profile: null, phase: "disabled", error: "" };
   private child: ReturnType<typeof spawn> | undefined;
   private server: Server | undefined;
@@ -70,7 +82,7 @@ export class FixedEgress {
     this.sockets.clear();
   }
 
-  constructor(claude: ClaudeIPv4, networkPolicies: NetworkPolicies) {
+  constructor(claude: ClaudeIP, networkPolicies: NetworkPolicies) {
     this.claude = claude;
     this.networkPolicies = networkPolicies;
   }
@@ -84,7 +96,14 @@ export class FixedEgress {
       const source: unknown = JSON.parse(
         await readFile(path.join(guardDataDirectory(), "settings.json"), "utf8"),
       );
-      const policy = z.object({ egress: egressPolicySchema.nullish() }).parse(source).egress;
+      const saved = z
+        .object({
+          egress: egressPolicySchema.nullish(),
+          settings: z.object({ ipv6: z.boolean().default(false) }),
+        })
+        .parse(source);
+      const policy = saved.egress;
+      this.ipv6 = saved.settings.ipv6;
       if (policy) await this.start(policy);
     } catch (error) {
       if (error && typeof error === "object" && Reflect.get(error, "code") === "ENOENT") return;
@@ -150,7 +169,7 @@ export class FixedEgress {
       child.stdin?.on("error", () => {
         if (this.child === child && !this.stopping) this.fail("固定出口核心连接中断，已保持断网");
       });
-      child.stdin?.write(`${JSON.stringify(coreConfiguration(profile, backendPort))}\n`);
+      child.stdin?.write(`${JSON.stringify(coreConfiguration(profile, backendPort, this.ipv6))}\n`);
       let listening = false;
       for (let attempt = 0; attempt < 50 && child.exitCode === null && !child.killed; attempt++) {
         listening = await new Promise<boolean>((resolve) => {

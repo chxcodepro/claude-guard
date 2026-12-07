@@ -2,12 +2,12 @@ import path from "node:path";
 
 import { app, BrowserWindow, dialog, Menu, nativeImage, Tray } from "electron";
 
-import { rendererOrigin, claudeIpv4Endpoint, nativeVersion } from "@ip-guard/electron";
+import { rendererOrigin, claudeIpEndpoint, nativeVersion } from "@ip-guard/electron";
 import type { Snapshot } from "@ip-guard/electron";
 
 import { BrowserBridge } from "#src/main/browser-bridge.ts";
 import { notifyBrowserRecovery } from "#src/main/browser-recovery.ts";
-import { ClaudeIPv4 } from "#src/main/claude-ip.ts";
+import { ClaudeIP } from "#src/main/claude-ip.ts";
 import { CoffeeDiagnostics } from "#src/main/coffee.ts";
 import { defaultApiOrigin } from "#src/main/config.ts";
 import { FixedEgress } from "#src/main/fixed-egress.ts";
@@ -45,7 +45,7 @@ if (apiOrigin === null) {
   throw new Error(`defaultApiOrigin is not an origin: ${defaultApiOrigin}`);
 }
 
-const claude = new ClaudeIPv4();
+const claude = new ClaudeIP();
 if (process.platform === "win32") {
   app.setAppUserModelId("com.ip-guard.desktop");
   app.setToastActivatorCLSID("3B1AB47E-04D1-4A2F-969D-3127D6908544");
@@ -123,10 +123,18 @@ const start = async () => {
   let proxyRechecking = false;
   let routeDeclined = false;
   let policyConflict = "";
+  let exitIpv6: boolean | undefined;
   const updateProxyCore = async () => {
     let snapshot = guardian.snapshot;
     if (snapshot) networkPolicies.observeKernel(snapshot.networkPolicy.revision);
-    proxyEnhancement.setProbeSource(snapshot?.settings.ipv4Url ?? claudeIpv4Endpoint);
+    if (snapshot && exitIpv6 !== snapshot.settings.ipv6) {
+      exitIpv6 = snapshot.settings.ipv6;
+      claude.invalidate();
+      await proxyEnhancement.setIpv6(exitIpv6);
+      await fixedEgress.setIpv6(exitIpv6, snapshot.egress);
+    }
+    if (snapshot) coffee.setIpv6(snapshot.settings.ipv6);
+    proxyEnhancement.setProbeSource(snapshot?.settings.ipUrl ?? claudeIpEndpoint);
     const conflict =
       networkPolicies.error ||
       (snapshot?.online && !networkPolicies.applying && !networkPolicies.confirmed
@@ -156,7 +164,7 @@ const start = async () => {
     const selected =
       !snapshot?.egress && proxyEnhancement.routeActive && (needed || proxyEnhancement.routeHeld);
     if (snapshot && (!snapshot.ready || !snapshot.rulesLocked))
-      proxyEnhancement.exit.invalidate("等待基础 IPv4 校验通过后复核增强出口");
+      proxyEnhancement.exit.invalidate("等待基础 IP 校验通过后复核增强出口");
     if (
       !networkPolicies.applying &&
       snapshot?.ready &&
@@ -167,6 +175,8 @@ const start = async () => {
         .check(
           snapshot.settings.expectedIps,
           snapshot.egress ? fixedEgress.probeAddress : proxyEnhancement.probeAddress,
+          false,
+          snapshot.settings.ipv6,
         )
         .catch((error) => console.error("增强出口复核", error));
     const enforcerReady = !needed || Boolean(snapshot?.driver.ready);

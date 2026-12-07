@@ -320,13 +320,22 @@ namespace IpGuard.ProcessNetwork {
             Throws<ArgumentException>(()=>new FortPolicy(Egress(),new[] {@"C:\apps\claude.exe"},true,new[] {23456}),"the managed proxy port remains available");
         }
         static void Ipv4SourceCases() {
-            Check(new Settings().ipv4Url=="https://claude.ai/cdn-cgi/trace","existing settings retain Claude as their default source");
+            var migrated=new Settings();
+            Check(Data.MigrateIpSettings(migrated,new Dictionary<string,object> {{"ipv4Url","https://api.ipify.org/?format=json"}}) && migrated.ipUrl=="https://api.ipify.org/?format=json" && !migrated.ipv6,"deployed source migrates once without enabling IPv6");
+            Check(!Data.MigrateIpSettings(migrated,new Dictionary<string,object> {{"ipUrl",migrated.ipUrl},{"ipv6",false}}),"a repeated load leaves current IP settings alone");
+            var v6=new Settings {ipv6=true,expectedIps=new List<string> {"2606:4700:4700:0:0:0:0:1111"},ipUrl="https://[2606:4700:4700::1111]/cdn-cgi/trace"};
+            Data.Validate(v6);Check(v6.expectedIps[0]=="2606:4700:4700::1111","native IPv6 authorization normalizes equivalent text");
+            foreach(string ip in new[] {"::","::1","fd00::1","fe80::1","ff02::1","::ffff:8.8.8.8","2001:db8::1","fe80::1%12","8.8.8.8"})
+                Throws<Exception>(()=>Data.Validate(new Settings {ipv6=true,expectedIps=new List<string> {ip}}),"IPv6 mode rejects private, scoped and other-family addresses");
+            Throws<Exception>(()=>Data.Validate(new Settings {expectedIps=new List<string> {"2606:4700:4700::1111"}}),"IPv6 is rejected unless explicitly enabled");
+            Throws<Exception>(()=>Data.Validate(new Settings {ipv6=true,expectedIps=new List<string> {"2606:4700:4700::1111","2606:4700:4700:0:0:0:0:1111"}}),"equivalent IPv6 duplicates are rejected");
+            Check(new Settings().ipUrl=="https://claude.ai/cdn-cgi/trace","existing settings retain Claude as their default source");
             foreach(string url in new[] {"https://api.ipify.org/?format=json","https://myip.ipip.net/","https://1.1.1.1/cdn-cgi/trace","https://example.com/ip"}) {
-                var settings=new Settings {expectedIps=new List<string> {"8.8.8.8"},ipv4Url=url};
-                Data.Validate(settings);Check(settings.ipv4Url==url,"chosen API survives native validation");
+                var settings=new Settings {expectedIps=new List<string> {"8.8.8.8"},ipUrl=url};
+                Data.Validate(settings);Check(settings.ipUrl==url,"chosen API survives native validation");
             }
             foreach(string url in new[] {"http://example.com/ip","https://user:pass@example.com/ip","https://127.0.0.1/ip","https://192.168.1.2/ip","https://router.local/ip","https://localhost/ip","https://example.com/ip#secret"})
-                Throws<Exception>(()=>Data.Validate(new Settings {expectedIps=new List<string> {"8.8.8.8"},ipv4Url=url}),"unsafe source URLs are rejected at the native boundary");
+                Throws<Exception>(()=>Data.Validate(new Settings {expectedIps=new List<string> {"8.8.8.8"},ipUrl=url}),"unsafe source URLs are rejected at the native boundary");
         }
         static void ProbeTimingCases() {
             Check(new Settings().intervalSeconds==5,"new installations use a five-second polling interval");

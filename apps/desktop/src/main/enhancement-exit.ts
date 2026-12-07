@@ -3,11 +3,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { session } from "electron";
 
 import {
-  ipv4Attempts,
-  ipv4AttemptTimeoutMs,
-  ipv4IntervalSeconds,
-  ipv4RetryDelayMs,
+  ipAttempts,
+  ipAttemptTimeoutMs,
+  ipIntervalSeconds,
+  ipRetryDelayMs,
   publicIPv4Schema,
+  parseIpResponse,
 } from "@ip-guard/electron";
 import type { EnhancementVerification } from "@ip-guard/electron";
 
@@ -18,7 +19,7 @@ export function domesticExit(text: string): string {
   return publicIPv4Schema.parse(match?.[1]);
 }
 export function exitMatches(ip: string, allowed: readonly string[]) {
-  return allowed.includes(publicIPv4Schema.parse(ip));
+  return allowed.includes(ip);
 }
 export class EnhancementExit {
   state: EnhancementVerification = {
@@ -69,11 +70,11 @@ export class EnhancementExit {
     if (this.state.phase !== "idle" || this.state.reason !== reason)
       this.set({ phase: "idle", checkedAt: "", currentIp: "", reason });
   }
-  check(allowed: readonly string[], proxy: string, force = false): Promise<boolean> {
+  check(allowed: readonly string[], proxy: string, force = false, ipv6 = false): Promise<boolean> {
     if (this.stopped) return Promise.resolve(false);
-    const key = `${proxy}|${[...allowed].sort().join(",")}`;
+    const key = `${ipv6}|${proxy}|${[...allowed].sort().join(",")}`;
     if (this.pending && key === this.key) return this.pending;
-    if (!force && key === this.key && Date.now() - this.completedAt < ipv4IntervalSeconds * 1000)
+    if (!force && key === this.key && Date.now() - this.completedAt < ipIntervalSeconds * 1000)
       return Promise.resolve(this.ready);
     if (key !== this.key) this.invalidate();
     const previous = this.pending;
@@ -101,15 +102,18 @@ export class EnhancementExit {
           proxyRules: proxy,
           proxyBypassRules: "<-loopback>",
         });
-        for (let attempt = 1; attempt <= ipv4Attempts; attempt++) {
+        for (let attempt = 1; attempt <= ipAttempts; attempt++) {
           if (generation !== this.generation || signal.aborted) return false;
           try {
             await transport.closeAllConnections();
-            const response = await transport.fetch(enhancementExitEndpoint, {
-              cache: "no-store",
-              redirect: "error",
-              signal: AbortSignal.any([signal, AbortSignal.timeout(ipv4AttemptTimeoutMs)]),
-            });
+            const response = await transport.fetch(
+              ipv6 ? "https://api6.ipify.org/" : enhancementExitEndpoint,
+              {
+                cache: "no-store",
+                redirect: "error",
+                signal: AbortSignal.any([signal, AbortSignal.timeout(ipAttemptTimeoutMs)]),
+              },
+            );
             if (!response.ok || !response.body) throw new Error("出口查询暂未响应");
             const reader = response.body.getReader(),
               decoder = new TextDecoder();
@@ -127,7 +131,7 @@ export class EnhancementExit {
             } finally {
               await reader.cancel().catch(() => undefined);
             }
-            const ip = domesticExit(text);
+            const ip = ipv6 ? parseIpResponse(text, true) : domesticExit(text);
             if (generation !== this.generation || signal.aborted) return false;
             const matched = exitMatches(ip, allowed);
             this.set({
@@ -135,26 +139,26 @@ export class EnhancementExit {
               checkedAt: new Date().toISOString(),
               currentIp: ip,
               reason: matched
-                ? "国内查询出口已命中允许列表"
-                : "专用出口 IPv4 未命中允许列表，增强连接已暂停；请核对当前节点与允许地址",
+                ? "专用查询出口已命中允许列表"
+                : "专用出口 IP 未命中允许列表，增强连接已暂停；请核对当前节点与允许地址",
             });
             return matched;
           } catch {
             if (generation !== this.generation || signal.aborted) return false;
             // A same-route retry retains its existing proof only until the original deadline.
-            if (attempt === ipv4Attempts || !this.ready)
+            if (attempt === ipAttempts || !this.ready)
               this.set({
                 phase:
-                  attempt < ipv4Attempts
+                  attempt < ipAttempts
                     ? ["blocked", "failed"].includes(this.state.phase)
                       ? this.state.phase
                       : "checking"
                     : "failed",
                 checkedAt: new Date().toISOString(),
                 currentIp: "",
-                reason: `增强出口复核 ${attempt}/${ipv4Attempts} 次未取得 IPv4，增强联网已暂停`,
+                reason: `增强出口复核 ${attempt}/${ipAttempts} 次未取得 ${ipv6 ? "IPv6" : "IPv4"}，增强联网已暂停`,
               });
-            if (attempt < ipv4Attempts) await delay(ipv4RetryDelayMs, undefined, { signal });
+            if (attempt < ipAttempts) await delay(ipRetryDelayMs, undefined, { signal });
           }
         }
       } catch {

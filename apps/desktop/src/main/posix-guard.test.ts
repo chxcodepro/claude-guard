@@ -76,7 +76,8 @@ describe.runIf(process.platform !== "win32")("POSIX managed sessions", () => {
     await guard.lock({
       expectedIps: ["8.8.8.8"],
       intervalSeconds: 60,
-      ipv4Url: "https://claude.ai/cdn-cgi/trace",
+      ipUrl: "https://claude.ai/cdn-cgi/trace",
+      ipv6: false,
     });
     await guard.protect(id, true);
     const server = createServer((_request, response) => response.end("local-preview"));
@@ -177,9 +178,10 @@ describe.runIf(process.platform !== "win32")("POSIX managed sessions", () => {
     await guard.lock({
       expectedIps: ["8.8.8.8"],
       intervalSeconds: 60,
-      ipv4Url: "https://api.ipify.org/?format=json",
+      ipUrl: "https://api.ipify.org/?format=json",
+      ipv6: false,
     });
-    expect(guard.snapshot.settings.ipv4Url).toContain("ipify");
+    expect(guard.snapshot.settings.ipUrl).toContain("ipify");
     expect(guard.snapshot.currentIp).toBe("1.1.1.1");
     expect(guard.snapshot.ready).toBe(false);
   });
@@ -210,7 +212,8 @@ describe.runIf(process.platform !== "win32")("POSIX managed sessions", () => {
       await guard.lock({
         expectedIps: ["8.8.8.8"],
         intervalSeconds: 60,
-        ipv4Url: "https://claude.ai/cdn-cgi/trace",
+        ipUrl: "https://claude.ai/cdn-cgi/trace",
+        ipv6: false,
       });
       await guard.protect(id, true);
       const client = path.resolve("apps/desktop/dist/posix/client.cjs"),

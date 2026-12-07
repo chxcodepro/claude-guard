@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 
 import { z } from "zod";
 
-import { publicIPv4Schema } from "@ip-guard/electron";
+import { publicIpSchema } from "@ip-guard/electron";
 
 import {
   coreConfiguration,
@@ -190,13 +190,14 @@ export function automaticNode(input: unknown, engine: NodeSnapshot["engine"]) {
       (server) =>
         server.toLowerCase() === "localhost" ||
         server.toLowerCase().endsWith(".localhost") ||
-        (isIP(server) !== 0 && !publicIPv4Schema.safeParse(server).success),
+        (isIP(server) !== 0 && !publicIpSchema.safeParse(server).success),
     )
   )
     throw new Error("专用通道需使用远程节点，保留本机或内网转发入口可能再次触发直连分流");
   return node;
 }
 export class ForcedProxy {
+  ipv6 = false;
   private readonly mihomo = new MihomoResolver();
   private controlOwner = { key: "", checkedAt: 0 };
   get core() {
@@ -421,7 +422,7 @@ export class ForcedProxy {
       executable,
       config,
       node,
-      key: `${executable}|${binary.size}|${binary.mtimeMs}|${JSON.stringify(node)}`,
+      key: `${this.ipv6}|${executable}|${binary.size}|${binary.mtimeMs}|${JSON.stringify(node)}`,
     });
   }
   matches(source: ProxySource) {
@@ -477,18 +478,23 @@ export class ForcedProxy {
     this.image = path.join(folder, `${source.node.engine}.exe`);
     try {
       await copyFile(source.executable, this.image, constants.COPYFILE_EXCL);
-      const reserve = createServer();
-      const port = await new Promise<number>((resolve, reject) => {
-        reserve.once("error", reject);
-        reserve.listen({ host: "127.0.0.1", port: 0, exclusive: true }, () => {
-          const address = reserve.address();
-          if (!address || typeof address === "string") reject(new Error("专用通道端口无效"));
-          else resolve(address.port);
+      const reservePort = async () => {
+        const reserve = createServer();
+        const port = await new Promise<number>((resolve, reject) => {
+          reserve.once("error", reject);
+          reserve.listen({ host: "127.0.0.1", port: 0, exclusive: true }, () => {
+            const address = reserve.address();
+            if (!address || typeof address === "string") reject(new Error("专用通道端口无效"));
+            else resolve(address.port);
+          });
         });
-      });
-      await new Promise<void>((resolve, reject) =>
-        reserve.close((error) => (error ? reject(error) : resolve())),
-      );
+        await new Promise<void>((resolve, reject) =>
+          reserve.close((error) => (error ? reject(error) : resolve())),
+        );
+        return port;
+      };
+      const port = await reservePort();
+      const dnsPort = source.node.engine === "mihomo" ? await reservePort() : undefined;
       const child = spawn(nativePath(), ["egress-core", id, source.node.engine], {
         windowsHide: true,
         stdio: ["pipe", "ignore", "ignore"],
@@ -515,7 +521,9 @@ export class ForcedProxy {
       child.stdin?.once("error", (error: NodeJS.ErrnoException) =>
         failed(`专用核心输入通道中断（${error.code ?? "unknown"}）`),
       );
-      child.stdin?.write(`${JSON.stringify(coreConfiguration(source.node, port))}\n`);
+      child.stdin?.write(
+        `${JSON.stringify(coreConfiguration(source.node, port, this.ipv6, dnsPort))}\n`,
+      );
       for (
         let attempt = 0;
         attempt < 50 && child.exitCode === null && !child.killed && !reported;
@@ -570,7 +578,12 @@ export class ForcedProxy {
             throw new Error("Claude 专用代理核心已退出");
           this.activeKey = source.key;
           this.activeStamp = this.sourceStamp;
-          this.endpoint = { protocol: "http", host: "127.0.0.1", port };
+          this.endpoint = {
+            protocol: "http",
+            host: "127.0.0.1",
+            port,
+            ...(dnsPort ? { dns: { port: dnsPort, ipv6: this.ipv6 } } : {}),
+          };
           return;
         }
         await delay(100);

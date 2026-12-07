@@ -23,6 +23,7 @@ namespace IpGuard {
         readonly Font smallFont=new Font("Microsoft YaHei UI",12,FontStyle.Regular,GraphicsUnit.Pixel);
         readonly Font headingFont=new Font("Microsoft YaHei UI",19,FontStyle.Bold,GraphicsUnit.Pixel);
         readonly Font ipFont=new Font("Consolas",24,FontStyle.Regular,GraphicsUnit.Pixel);
+        readonly Font ipv6Font=new Font("Consolas",16,FontStyle.Regular,GraphicsUnit.Pixel);
         readonly Font brandFont=new Font("Segoe UI",13,FontStyle.Bold,GraphicsUnit.Pixel);
         readonly Font buttonFont;
         readonly Color ink,muted,line,surface,soft,green,greenSoft,red,amber;
@@ -99,7 +100,7 @@ namespace IpGuard {
                 Step step=steps.Find(s=>s.id==item.step);
                 if(step==null) { step=new Step { id=item.step, appeared=steps.Count==0 ? clock.Elapsed.TotalMilliseconds : Math.Max(clock.Elapsed.TotalMilliseconds,steps[steps.Count-1].appeared+(motion ? 85 : 0)) }; steps.Add(step); }
                 step.label=item.label; step.status=item.status; step.detail=item.detail;
-                if(item.step=="ipv4" && item.status=="ok") currentIp=item.detail;
+                if(item.step=="ip" && item.status=="ok") currentIp=item.detail;
                 Describe(name+"，"+item.label+"："+item.detail);
                 Invalidate();
             });
@@ -194,12 +195,12 @@ namespace IpGuard {
                 using(Pen pen=new Pen(accent,3) { StartCap=LineCap.Round, EndCap=LineCap.Round }) { g.DrawLine(pen,442,144,442,166); g.DrawEllipse(pen,440.5f,177,3,3); }
             }
             Label(g,phase=="running" ? "正在核验网络" : phase=="complete" ? "允许启动" : "启动已阻断",headingFont,ink,new RectangleF(250,233,385,34),StringAlignment.Center);
-            Label(g,currentIp=="" ? (phase=="blocked" ? "未取得公网 IPv4" : "正在获取公网 IPv4") : currentIp,currentIp=="" ? textFont : ipFont,currentIp=="" ? muted : ink,new RectangleF(250,276,385,34),StringAlignment.Center);
-            Label(g,expectedCount>2 ? "允许列表  ·  "+expectedCount+" 个 IPv4" : "锁定 IP  ·  "+(expectedIp=="" ? "未取得" : expectedIp),smallFont,muted,new RectangleF(250,310,385,30),StringAlignment.Center);
+            Label(g,currentIp=="" ? (phase=="blocked" ? "未取得公网 IP" : "正在获取公网 IP") : currentIp,currentIp=="" ? textFont : currentIp.Contains(":") ? ipv6Font : ipFont,currentIp=="" ? muted : ink,new RectangleF(250,276,385,34),StringAlignment.Center);
+            Label(g,expectedCount>2 || (expectedCount>1 && expectedIp.Contains(":")) ? "允许列表  ·  "+expectedCount+" 个 IP" : "锁定 IP  ·  "+(expectedIp=="" ? "未取得" : expectedIp),smallFont,muted,new RectangleF(250,310,385,30),StringAlignment.Center);
             if(phase=="blocked") Label(g,reason,smallFont,red,new RectangleF(250,340,398,36));
-            else Label(g,phase=="complete" ? "校验完成，正在启动" : "正在校验锁定的公网 IPv4",smallFont,muted,new RectangleF(250,378,385,26),StringAlignment.Center);
+            else Label(g,phase=="complete" ? "校验完成，正在启动" : "正在校验锁定的公网 IP",smallFont,muted,new RectangleF(250,378,385,26),StringAlignment.Center);
             base.OnPaint(e);
         }
-        protected override void Dispose(bool disposing) { if(disposing) { timer.Dispose(); textFont.Dispose(); smallFont.Dispose(); headingFont.Dispose(); ipFont.Dispose(); brandFont.Dispose(); buttonFont.Dispose(); } base.Dispose(disposing); }
+        protected override void Dispose(bool disposing) { if(disposing) { timer.Dispose(); textFont.Dispose(); smallFont.Dispose(); headingFont.Dispose(); ipFont.Dispose(); ipv6Font.Dispose(); brandFont.Dispose(); buttonFont.Dispose(); } base.Dispose(disposing); }
     }
 }

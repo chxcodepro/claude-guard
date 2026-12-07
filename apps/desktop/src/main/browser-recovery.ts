@@ -10,7 +10,6 @@ import {
   browserExtensionId,
   extensionVersionSchema,
   isNewerExtensionVersion,
-  nativeVersion,
 } from "@ip-guard/electron";
 
 const preferencesSchema = z.object({
@@ -40,12 +39,8 @@ export function hasLegacyBrowserGuard(input: unknown) {
     return true;
   const version = parsed.manifest?.version;
   if (!extensionVersionSchema.safeParse(version).success) return false;
-  return (
-    isNewerExtensionVersion("0.12.0", version ?? "") ||
-    // Local control prototypes used higher numbers before the public 0.12.0 release.
-    (isNewerExtensionVersion(version ?? "", nativeVersion) &&
-      isNewerExtensionVersion("0.14.0", version ?? ""))
-  );
+  // Browser-wide control ended in 0.14.0, independently of the desktop's current version.
+  return isNewerExtensionVersion("0.14.0", version ?? "");
 }
 function missing(error: unknown) {
   return error !== null && typeof error === "object" && "code" in error && error.code === "ENOENT";

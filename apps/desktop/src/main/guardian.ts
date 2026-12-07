@@ -9,13 +9,13 @@ import { z } from "zod";
 
 import type { Snapshot, KernelNetworkPolicy } from "@ip-guard/electron";
 import {
-  ipv4SourceUrlSchema,
+  ipSourceUrlSchema,
   nativeProtocol,
   nativeVersion,
   snapshotSchema,
 } from "@ip-guard/electron";
 
-import type { ClaudeIPv4, ProbeProgress } from "#src/main/claude-ip.ts";
+import type { ClaudeIP, ProbeProgress } from "#src/main/claude-ip.ts";
 
 const messageSchema = z.object({
   id: z.string().optional(),
@@ -25,7 +25,8 @@ const messageSchema = z.object({
   code: z.enum(["firewall_disabled", ""]).optional(),
   help: z.string().optional(),
   data: z.unknown().optional(),
-  sourceUrl: ipv4SourceUrlSchema.optional(),
+  sourceUrl: ipSourceUrlSchema.optional(),
+  ipv6: z.boolean().optional(),
   version: z.string().optional(),
   protocol: z.number().int().optional(),
   sid: z
@@ -51,7 +52,7 @@ export class NativeCommandError extends Error {
 export class Guardian extends EventEmitter {
   networkPolicy: KernelNetworkPolicy | undefined;
   enhancementPolicy: import("@ip-guard/electron").EgressPolicy | undefined;
-  private readonly claude: ClaudeIPv4;
+  private readonly claude: ClaudeIP;
   private ready: Promise<void> = Promise.resolve();
   private resolveReady: (() => void) | undefined;
   private rejectReady: ((error: Error) => void) | undefined;
@@ -72,7 +73,7 @@ export class Guardian extends EventEmitter {
   >();
   snapshot: Snapshot | undefined;
   error = "";
-  constructor(claude: ClaudeIPv4) {
+  constructor(claude: ClaudeIP) {
     super();
     this.claude = claude;
   }
@@ -126,8 +127,9 @@ export class Guardian extends EventEmitter {
             return;
           }
           if (message.type === "probe" && message.id) {
-            if (!message.sourceUrl) throw new Error("原生 IPv4 检测请求缺少来源网址");
-            void this.probe(message.id, message.sourceUrl);
+            if (!message.sourceUrl || message.ipv6 === undefined)
+              throw new Error("原生 IP 检测请求缺少来源或地址族");
+            void this.probe(message.id, message.sourceUrl, message.ipv6);
             return;
           }
           if (message.type === "fatal") {
@@ -197,16 +199,16 @@ export class Guardian extends EventEmitter {
       if (error && !this.stopping) this.fail(error.message);
     });
   }
-  private async probe(id: string, sourceUrl: string) {
+  private async probe(id: string, sourceUrl: string, ipv6: boolean) {
     const child = this.child;
     const progress = (data: ProbeProgress) => {
-      if (this.child === child && data.sourceUrl === sourceUrl)
+      if (this.child === child && data.sourceUrl === sourceUrl && data.ipv6 === ipv6)
         this.send({ action: "probe-progress", id, data });
     };
     this.claude.on("progress", progress);
     try {
-      const pending = this.claude.check(sourceUrl);
-      for (const step of this.claude.steps(sourceUrl)) progress(step);
+      const pending = this.claude.check(sourceUrl, ipv6);
+      for (const step of this.claude.steps(sourceUrl, ipv6)) progress(step);
       const result = await pending;
       if (this.child === child) this.send({ action: "probe-result", id, data: result });
     } finally {

@@ -5,10 +5,10 @@ import path from "node:path";
 import {
   browserExtensionId,
   claudeDesktopFamilies,
-  claudeIpv4Endpoint,
-  ipv4IntervalSeconds,
-  ipv4Attempts,
-  ipv4ProbeTimeoutMs,
+  claudeIpEndpoint,
+  ipIntervalSeconds,
+  ipAttempts,
+  ipProbeTimeoutMs,
   maxAllowedIps,
   nativeProtocol,
   nativeVersion,
@@ -31,10 +31,10 @@ namespace IpGuard { public static class BuildInfo {
  public const string Version = ${JSON.stringify(nativeVersion)};
  public const string ExtensionId = ${JSON.stringify(browserExtensionId)};
  public const int Protocol = ${nativeProtocol};
- public const string Endpoint = ${JSON.stringify(claudeIpv4Endpoint)};
- public const int ProbeIntervalSeconds = ${ipv4IntervalSeconds};
- public const int ProbeTimeoutMs = ${ipv4ProbeTimeoutMs};
- public const int ProbeAttempts = ${ipv4Attempts};
+ public const string Endpoint = ${JSON.stringify(claudeIpEndpoint)};
+ public const int ProbeIntervalSeconds = ${ipIntervalSeconds};
+ public const int ProbeTimeoutMs = ${ipProbeTimeoutMs};
+ public const int ProbeAttempts = ${ipAttempts};
  public const int MaxAllowedIps = ${maxAllowedIps};
  public static readonly string[] ClaudeDesktopFamilies = new[] { ${claudeDesktopFamilies.map((family) => JSON.stringify(family)).join(", ")} };
 } }`,

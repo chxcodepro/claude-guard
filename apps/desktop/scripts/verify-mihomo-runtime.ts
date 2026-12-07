@@ -136,6 +136,7 @@ try {
   const image = path.join(folder, "mihomo.exe");
   await copyFile(binary, image);
   const port = await unusedPort();
+  const dnsPort = await unusedPort();
   const child = spawn(native, ["egress-core", id, "mihomo"], {
     stdio: ["pipe", "ignore", "pipe"],
     windowsHide: true,
@@ -151,7 +152,8 @@ try {
   });
   try {
     child.stdin.write(
-      JSON.stringify(coreConfiguration(snapshotMihomoNode(first.node), port)) + "\n",
+      JSON.stringify(coreConfiguration(snapshotMihomoNode(first.node), port, false, dnsPort)) +
+        "\n",
     );
     let ready = false;
     for (let i = 0; i < 80 && child.exitCode === null; i++) {

@@ -6,14 +6,14 @@ import { z } from "zod";
 
 import {
   extensionVersionSchema,
-  ipv4ProbeTimeoutMs,
+  ipProbeTimeoutMs,
   isNewerExtensionVersion,
   nativeVersion,
 } from "@ip-guard/electron";
 import type { BrowserState, ExtensionStatus } from "@ip-guard/electron";
 
 import { browserInstallations } from "#src/main/browser-installation.ts";
-import { ClaudeIPv4 } from "#src/main/claude-ip.ts";
+import { ClaudeIP } from "#src/main/claude-ip.ts";
 import type { ApplicationUpdates } from "#src/main/updates.ts";
 
 import { posixBrowserSocketPath } from "./posix-platform.ts";
@@ -35,7 +35,7 @@ export class BrowserBridge {
   private timer: ReturnType<typeof setInterval> | undefined;
   private guardian: BrowserGuardSource;
   private updates: ApplicationUpdates;
-  private systemProbe: ClaudeIPv4 | undefined;
+  private systemProbe: ClaudeIP | undefined;
   private systemChecking = false;
   constructor(guardian: BrowserGuardSource, updates: ApplicationUpdates) {
     this.guardian = guardian;
@@ -50,7 +50,9 @@ export class BrowserBridge {
   private state(): BrowserState {
     const value = this.guardian.snapshot;
     // EXE enhancement can use a separate route; web authorization follows the unmodified system route.
-    const result = value ? this.systemProbe?.latest(value.settings.ipv4Url) : undefined;
+    const result = value
+      ? this.systemProbe?.latest(value.settings.ipUrl, value.settings.ipv6)
+      : undefined;
     const currentIp = result?.ip ?? "";
     const checkedAt = result?.checkedAt ?? "";
     const checking = this.systemChecking;
@@ -66,26 +68,24 @@ export class BrowserBridge {
     };
     if (!value?.online || this.guardian.error) return base;
     if (!value.rulesLocked)
-      return { ...base, phase: "unlocked", reason: "请在 IP Guard 中锁定允许的 IPv4" };
+      return { ...base, phase: "unlocked", reason: "请在 IP Guard 中锁定允许的 IP" };
     const age = Date.now() - Date.parse(checkedAt);
     if (
       value.settings.expectedIps.includes(currentIp) &&
       currentIp &&
       Number.isFinite(age) &&
       age >= -5000 &&
-      age <=
-        (value.settings.intervalSeconds + (checking ? ipv4ProbeTimeoutMs / 1000 + 2 : 8)) * 1000
+      age <= (value.settings.intervalSeconds + (checking ? ipProbeTimeoutMs / 1000 + 2 : 8)) * 1000
     )
       return {
         ...base,
         phase: "allowed",
-        reason: checking ? "正在复核 IPv4，保留本次连接" : "IPv4 命中允许列表",
+        reason: checking ? "正在复核 IP，保留本次连接" : "IP 命中允许列表",
       };
     return {
       ...base,
       phase: checking && !currentIp ? "checking" : "blocked",
-      reason:
-        result?.error || (currentIp ? "网页出口 IPv4 未命中允许列表" : "等待网页出口 IPv4 校验"),
+      reason: result?.error || (currentIp ? "网页出口 IP 未命中允许列表" : "等待网页出口 IP 校验"),
     };
   }
   private listen(sid: string) {
@@ -154,14 +154,14 @@ export class BrowserBridge {
       this.clients.size &&
       !this.systemChecking
     ) {
-      const probe = (this.systemProbe ??= new ClaudeIPv4("ip-guard-browser-ipv4"));
-      const latest = probe.latest(snapshot.settings.ipv4Url);
+      const probe = (this.systemProbe ??= new ClaudeIP("ip-guard-browser-ipv4"));
+      const latest = probe.latest(snapshot.settings.ipUrl, snapshot.settings.ipv6);
       if (
         !latest ||
         Date.now() - Date.parse(latest.checkedAt) >= snapshot.settings.intervalSeconds * 1000
       ) {
         this.systemChecking = true;
-        void probe.check(snapshot.settings.ipv4Url).finally(() => {
+        void probe.check(snapshot.settings.ipUrl, snapshot.settings.ipv6).finally(() => {
           if (this.systemProbe === probe) {
             this.systemChecking = false;
             this.publish();

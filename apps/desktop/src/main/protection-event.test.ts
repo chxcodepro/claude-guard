@@ -3,13 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import {
   nativeVersion,
-  claudeIpv4Endpoint,
+  claudeIpEndpoint,
   initialCommandProtection,
   initialStartupStatus,
 } from "@ip-guard/electron";
 import type { Snapshot } from "@ip-guard/electron";
 
-import { ClaudeIPv4 } from "./claude-ip.ts";
+import { ClaudeIP } from "./claude-ip.ts";
 import { Guardian } from "./guardian.ts";
 import { ProtectionAlerts } from "./protection-alerts.ts";
 import { detectProtectionEvent } from "./protection-event.ts";
@@ -66,7 +66,7 @@ const running: Snapshot = {
   probe: { round: 1, attempt: 1, phase: "passed" },
   networkIssue: "idle",
   nativeVersion,
-  ipSource: claudeIpv4Endpoint,
+  ipSource: claudeIpEndpoint,
   currentIp: "8.8.8.8",
   adapter: "",
   lastChecked: "",
@@ -80,7 +80,7 @@ const running: Snapshot = {
   networkAdapters: [],
   watchedAdapter: { id: "", name: "", exists: false, up: false, ipv4: false, error: "" },
   networkAdapterId: "",
-  settings: { expectedIps: ["8.8.8.8"], intervalSeconds: 2, ipv4Url: claudeIpv4Endpoint },
+  settings: { expectedIps: ["8.8.8.8"], intervalSeconds: 2, ipUrl: claudeIpEndpoint, ipv6: false },
   logs: [],
   apps: [
     {
@@ -109,7 +109,7 @@ describe("quiet runtime protection alerts", () => {
     vi.useFakeTimers();
     notifications.supported = true;
     notifications.items.length = 0;
-    guardian = new Guardian(new ClaudeIPv4());
+    guardian = new Guardian(new ClaudeIP());
     alerts = new ProtectionAlerts(guardian, openMain);
     guardian.emit("snapshot", running);
   });

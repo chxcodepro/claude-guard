@@ -45,15 +45,16 @@ import type {
   Snapshot,
 } from "@ip-guard/electron";
 import {
-  claudeIpv4Endpoint,
+  claudeIpEndpoint,
   formatIPText,
   programProtectionStatus,
   isClaudeDesktopPath,
   initialCommandProtection,
   initialStartupStatus,
-  ipv4IntervalSeconds,
-  ipv4Sources,
-  ipv4SourceUrlSchema,
+  ipIntervalSeconds,
+  ipSources,
+  ipv6Sources,
+  ipSourceUrlSchema,
   nativeVersion,
   settingsSchema,
 } from "@ip-guard/electron";
@@ -91,7 +92,7 @@ const initial: Snapshot = {
   probe: { round: 0, attempt: 0, phase: "idle" },
   networkIssue: "idle",
   nativeVersion,
-  ipSource: claudeIpv4Endpoint,
+  ipSource: claudeIpEndpoint,
   currentIp: "",
   adapter: "",
   lastChecked: "",
@@ -112,7 +113,12 @@ const initial: Snapshot = {
   },
   networkAdapterId: "",
   rulesLocked: false,
-  settings: { expectedIps: [], intervalSeconds: ipv4IntervalSeconds, ipv4Url: claudeIpv4Endpoint },
+  settings: {
+    expectedIps: [],
+    intervalSeconds: ipIntervalSeconds,
+    ipUrl: claudeIpEndpoint,
+    ipv6: false,
+  },
   apps: [],
   logs: [],
 };
@@ -206,16 +212,18 @@ function RuleForm({
   available: boolean;
   onLock: (settings: Settings) => Promise<void>;
   onUnlock: () => Promise<void>;
-  onFetch?: (sourceUrl: string) => Promise<string>;
+  onFetch?: (sourceUrl: string, ipv6: boolean) => Promise<string>;
 }) {
+  const sources = settings.ipv6 ? ipv6Sources : ipSources;
   const savedIps = settings.expectedIps.join("\n");
   const [draft, setDraft] = useState({
     expectedIps: savedIps,
     intervalSeconds: settings.intervalSeconds,
-    ipv4Url: settings.ipv4Url,
+    ipUrl: settings.ipUrl,
+    ipv6: settings.ipv6,
   });
   const [customSource, setCustomSource] = useState(
-    !ipv4Sources.some((source) => source.url === settings.ipv4Url),
+    !sources.some((source) => source.url === settings.ipUrl),
   );
   const [error, setError] = useState("");
   const [fetching, setFetching] = useState(false);
@@ -223,10 +231,11 @@ function RuleForm({
     setDraft({
       expectedIps: savedIps,
       intervalSeconds: settings.intervalSeconds,
-      ipv4Url: settings.ipv4Url,
+      ipUrl: settings.ipUrl,
+      ipv6: settings.ipv6,
     });
-    setCustomSource(!ipv4Sources.some((source) => source.url === settings.ipv4Url));
-  }, [locked, savedIps, settings.intervalSeconds, settings.ipv4Url]);
+    setCustomSource(!sources.some((source) => source.url === settings.ipUrl));
+  }, [locked, savedIps, settings.intervalSeconds, settings.ipUrl, settings.ipv6]);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (locked || fetching || busy || !available) return;
@@ -246,10 +255,9 @@ function RuleForm({
     setError("");
     setFetching(true);
     try {
-      const source = ipv4SourceUrlSchema.safeParse(draft.ipv4Url);
-      if (!source.success)
-        throw new Error(source.error.issues[0]?.message ?? "请检查 IPv4 API 网址");
-      const ip = await onFetch(source.data);
+      const source = ipSourceUrlSchema.safeParse(draft.ipUrl);
+      if (!source.success) throw new Error(source.error.issues[0]?.message ?? "请检查 IP API 网址");
+      const ip = await onFetch(source.data, draft.ipv6);
       setDraft((current) => ({
         ...current,
         expectedIps: [
@@ -265,19 +273,44 @@ function RuleForm({
   return (
     <form onSubmit={(event) => void submit(event)} className="rule-form">
       <div className="form-row">
-        <label htmlFor="ipv4-source">IPv4 校验来源</label>
+        <div className="exit-mode-row">
+          <label htmlFor="ipv6-exit">使用代理 IPv6 出口</label>
+          <button
+            id="ipv6-exit"
+            type="button"
+            role="switch"
+            className="guard-switch"
+            aria-checked={draft.ipv6}
+            aria-describedby="ipv6-exit-hint"
+            disabled={locked || busy || fetching}
+            onClick={() => {
+              setDraft({ ...draft, ipv6: !draft.ipv6, expectedIps: "", ipUrl: claudeIpEndpoint });
+              setCustomSource(false);
+              setError("");
+            }}
+          >
+            <span />
+          </button>
+        </div>
+        <p id="ipv6-exit-hint" className="exit-mode-hint">
+          默认关闭。开启后检测并锁定 IPv6 出口，电脑连接代理节点仍可使用
+          IPv4。更改后请重新获取并锁定地址。
+        </p>
+      </div>
+      <div className="form-row">
+        <label htmlFor="ip-source">{draft.ipv6 ? "IPv6" : "IPv4"} 校验来源</label>
         <select
-          id="ipv4-source"
-          value={customSource ? "custom" : draft.ipv4Url}
+          id="ip-source"
+          value={customSource ? "custom" : draft.ipUrl}
           disabled={locked || busy || fetching}
           onChange={(event) => {
             const custom = event.target.value === "custom";
             setCustomSource(custom);
-            setDraft({ ...draft, ipv4Url: custom ? "" : event.target.value });
+            setDraft({ ...draft, ipUrl: custom ? "" : event.target.value });
             setError("");
           }}
         >
-          {ipv4Sources.map((source) => (
+          {(draft.ipv6 ? ipv6Sources : ipSources).map((source) => (
             <option key={source.url} value={source.url}>
               {source.label}
             </option>
@@ -287,33 +320,37 @@ function RuleForm({
       </div>
       {customSource && (
         <div className="form-row">
-          <label htmlFor="ipv4-api-url">API 网址</label>
+          <label htmlFor="ip-api-url">API 网址</label>
           <input
-            id="ipv4-api-url"
+            id="ip-api-url"
             type="url"
             autoComplete="off"
             spellCheck={false}
             maxLength={2048}
             readOnly={locked || busy || fetching}
             placeholder="https://example.com/ip"
-            value={draft.ipv4Url}
-            onChange={(event) => setDraft({ ...draft, ipv4Url: event.target.value })}
+            value={draft.ipUrl}
+            onChange={(event) => setDraft({ ...draft, ipUrl: event.target.value })}
             required
           />
         </div>
       )}
       <div className="form-row">
-        <label htmlFor="expected-ip">允许的公网 IPv4</label>
-        <div className="ipv4-fill-row">
+        <label htmlFor="expected-ip">允许的公网 {draft.ipv6 ? "IPv6" : "IPv4"}</label>
+        <div className="ip-fill-row">
           <textarea
             id="expected-ip"
             autoComplete="off"
             spellCheck={false}
             rows={3}
-            maxLength={1024}
+            maxLength={4096}
             className="mono"
             readOnly={locked || busy || fetching || !ipsVisible}
-            placeholder={ipsVisible ? "每行一个 IPv4，也可用逗号分隔" : "显示 IP 后可填写多个地址"}
+            placeholder={
+              ipsVisible
+                ? `每行一个 ${draft.ipv6 ? "IPv6" : "IPv4"}，也可用逗号分隔`
+                : "显示 IP 后可填写多个地址"
+            }
             value={formatIPText(draft.expectedIps, ipsVisible)}
             onChange={(e) => {
               if (ipsVisible) setDraft({ ...draft, expectedIps: e.target.value });
@@ -327,7 +364,7 @@ function RuleForm({
             onClick={() => void fetchAddress()}
           >
             {fetching ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />}
-            {fetching ? "获取中…" : "获取当前 IPv4"}
+            {fetching ? "获取中…" : `获取当前 ${draft.ipv6 ? "IPv6" : "IPv4"}`}
           </button>
         </div>
       </div>
@@ -707,7 +744,8 @@ export function GuardApp() {
   const lock = async (settings: Settings) => {
     const result = await invoke({ action: "lock", settings });
     if (result?.snapshot) {
-      if (result.snapshot.ready) toast.success("公网 IPv4 已锁定，校验通过");
+      if (result.snapshot.ready)
+        toast.success(`公网 ${result.snapshot.settings.ipv6 ? "IPv6" : "IPv4"} 已锁定，校验通过`);
       else toast.warning(formatIPText(`IP 已锁定 · ${result.snapshot.reason || "等待校验"}`));
     }
   };
@@ -715,17 +753,18 @@ export function GuardApp() {
     const result = await invoke({ action: "unlock" });
     if (result?.snapshot && !result.cancelled) toast.success("已取消锁定，受保护程序已停止");
   };
-  const fetchIPv4 = bridge
-    ? async (sourceUrl: string) => {
-        const reply = await bridge.invoke({ action: "ip:current", sourceUrl });
-        if (!reply.ipv4) throw new Error("未取得有效的公网 IPv4");
-        return reply.ipv4;
+  const fetchIP = bridge
+    ? async (sourceUrl: string, ipv6: boolean) => {
+        const reply = await bridge.invoke({ action: "ip:current", sourceUrl, ipv6 });
+        if (!reply.ip) throw new Error("未取得有效的公网 IP");
+        return reply.ip;
       }
     : undefined;
   const title = nav.find((item) => item.id === page)?.label ?? "防护总览";
   const sourceName =
-    ipv4Sources.find((source) => source.url === snapshot.ipSource)?.label.replace("（默认）", "") ??
-    "自定义 API";
+    [...ipSources, ...ipv6Sources]
+      .find((source) => source.url === snapshot.ipSource)
+      ?.label.replace("（默认）", "") ?? "自定义 API";
   const addAction = (
     <button
       className="btn primary"
@@ -1105,7 +1144,9 @@ export function GuardApp() {
                       <span className="network-icon">
                         <Network size={20} />
                       </span>
-                      <span title={snapshot.ipSource}>{sourceName} · 出口 IPv4</span>
+                      <span title={snapshot.ipSource}>
+                        {sourceName} · 出口 {snapshot.settings.ipv6 ? "IPv6" : "IPv4"}
+                      </span>
                       <button
                         type="button"
                         className="icon-btn"
@@ -1152,7 +1193,7 @@ export function GuardApp() {
                       <RefreshCw size={14} />
                       <span>
                         {snapshot.checking
-                          ? "正在获取公网 IPv4"
+                          ? `正在获取公网 ${snapshot.settings.ipv6 ? "IPv6" : "IPv4"}`
                           : `每轮结束后间隔 ${snapshot.settings.intervalSeconds} 秒`}
                       </span>
                     </div>
@@ -1206,8 +1247,16 @@ export function GuardApp() {
                       available={available}
                       onLock={lock}
                       onUnlock={unlock}
-                      onFetch={fetchIPv4}
+                      onFetch={fetchIP}
                     />
+                    {snapshot.apps.length === 0 && (
+                      <div className="setup-next">
+                        <span>还没有添加程序</span>
+                        <button type="button" className="text-btn" onClick={() => setPage("apps")}>
+                          前往添加 <ArrowRight size={14} />
+                        </button>
+                      </div>
+                    )}
                   </section>
                 )}
                 <section className="panel events-panel">
@@ -1263,7 +1312,7 @@ export function GuardApp() {
                     available={available}
                     onLock={lock}
                     onUnlock={unlock}
-                    onFetch={fetchIPv4}
+                    onFetch={fetchIP}
                   />
                   <div className="setting-row">
                     <span className="setting-icon">

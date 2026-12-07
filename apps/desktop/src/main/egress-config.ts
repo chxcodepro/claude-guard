@@ -103,31 +103,54 @@ export function snapshotV2rayNode(input: unknown): {
   return { engine: xray ? "xray" : "sing-box", outbound };
 }
 
-export function coreConfiguration(node: NodeSnapshot, port: number): Record<string, unknown> {
+export function coreConfiguration(
+  node: NodeSnapshot,
+  port: number,
+  ipv6 = false,
+  dnsPort?: number,
+): Record<string, unknown> {
   z.number().int().min(1024).max(65535).parse(port);
+  if (node.engine === "mihomo")
+    z.number()
+      .int()
+      .min(1024)
+      .max(65535)
+      .refine((value) => value !== port)
+      .parse(dnsPort);
   if (node.engine === "mihomo")
     return {
       "allow-lan": false,
       "bind-address": "127.0.0.1",
-      ipv6: false,
+      ipv6,
       mode: "rule",
       "log-level": "silent",
       "external-controller": "",
       tun: { enable: false },
+      sniffer: { enable: false },
       profile: { "store-selected": false, "store-fake-ip": false },
-      listeners: [{ name: "guard-http", type: "http", listen: "127.0.0.1", port, proxy: "fixed" }],
+      listeners: [
+        {
+          name: "guard-http",
+          type: "http",
+          listen: "127.0.0.1",
+          port,
+        },
+      ],
       dns: {
         enable: true,
-        ipv6: false,
-        "enhanced-mode": "redir-host",
+        ...(dnsPort
+          ? { listen: `127.0.0.1:${z.number().int().min(1024).max(65535).parse(dnsPort)}` }
+          : {}),
+        ipv6,
+        "enhanced-mode": "normal",
         "use-hosts": false,
         "use-system-hosts": false,
         "respect-rules": false,
-        nameserver: ["https://1.1.1.1/dns-query#fixed"],
+        nameserver: ["https://1.1.1.1/dns-query#fixed" + (ipv6 ? "&disable-ipv4=true" : "")],
         "proxy-server-nameserver": ["https://1.1.1.1/dns-query#DIRECT"],
       },
       proxies: [{ ...node.outbound, name: "fixed", "ip-version": "ipv4" }],
-      rules: ["MATCH,fixed"],
+      rules: [ipv6 ? "IP-CIDR6,::/0,fixed" : "IP-CIDR,0.0.0.0/0,fixed", "MATCH,REJECT"],
     };
   if (node.engine === "xray") {
     const stream = record.parse(node.outbound.streamSettings ?? {});
@@ -150,12 +173,13 @@ export function coreConfiguration(node: NodeSnapshot, port: number): Record<stri
                   address: "https+local://1.1.1.1/dns-query",
                   domains: bootstrap.map((domain) => `full:${domain}`),
                   skipFallback: true,
+                  ...(ipv6 ? { queryStrategy: "UseIPv4" } : {}),
                 },
               ]
             : []),
           "https://1.1.1.1/dns-query",
         ],
-        queryStrategy: "UseIPv4",
+        queryStrategy: ipv6 ? "UseIPv6" : "UseIPv4",
         disableFallback: true,
       },
       inbounds: [{ tag: "guard-http", listen: "127.0.0.1", port, protocol: "http", settings: {} }],
@@ -163,14 +187,19 @@ export function coreConfiguration(node: NodeSnapshot, port: number): Record<stri
         {
           ...node.outbound,
           tag: "fixed",
-          targetStrategy: "ForceIPv4",
+          targetStrategy: ipv6 ? "ForceIPv6" : "ForceIPv4",
           streamSettings: { ...stream, sockopt: { ...sockopt, domainStrategy: "ForceIPv4" } },
         },
         { tag: "blocked", protocol: "blackhole", settings: {} },
       ],
       routing: {
         rules: [
-          { type: "field", ip: ["::/0"], outboundTag: "blocked" },
+          {
+            type: "field",
+            inboundTag: ["guard-http"],
+            ip: [ipv6 ? "0.0.0.0/0" : "::/0"],
+            outboundTag: "blocked",
+          },
           { type: "field", inboundTag: ["guard-http"], outboundTag: "fixed" },
         ],
       },
@@ -185,7 +214,7 @@ export function coreConfiguration(node: NodeSnapshot, port: number): Record<stri
         { type: "https", tag: "bootstrap", server: "1.1.1.1" },
       ],
       final: "egress-dns",
-      strategy: "ipv4_only",
+      strategy: ipv6 ? "ipv6_only" : "ipv4_only",
     },
     inbounds: [{ type: "http", tag: "guard-http", listen: "127.0.0.1", listen_port: port }],
     outbounds: [
@@ -200,8 +229,8 @@ export function coreConfiguration(node: NodeSnapshot, port: number): Record<stri
     route: {
       default_domain_resolver: "egress-dns",
       rules: [
-        { action: "resolve", strategy: "ipv4_only" },
-        { ip_version: 6, action: "reject" },
+        { action: "resolve", strategy: ipv6 ? "ipv6_only" : "ipv4_only" },
+        { ip_version: ipv6 ? 4 : 6, action: "reject" },
       ],
       final: "fixed",
     },

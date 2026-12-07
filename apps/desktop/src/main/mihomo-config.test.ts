@@ -117,14 +117,14 @@ describe("Mihomo private route", () => {
     const selected = profile.proxies[0];
     if (!selected) throw new Error("Fixture proxy missing");
     const node = automaticNode(selected, "mihomo");
-    const config = coreConfiguration(node, 18081);
+    const config = coreConfiguration(node, 18081, false, 18082);
     expect(config).toMatchObject({
       "external-controller": "",
       tun: { enable: false },
       ipv6: false,
-      listeners: [{ type: "http", listen: "127.0.0.1", port: 18081, proxy: "fixed" }],
+      listeners: [{ type: "http", listen: "127.0.0.1", port: 18081 }],
       proxies: [{ name: "fixed", server: "node.example", "ip-version": "ipv4" }],
-      rules: ["MATCH,fixed"],
+      rules: ["IP-CIDR,0.0.0.0/0,fixed", "MATCH,REJECT"],
     });
     expect(JSON.stringify(config)).not.toContain("fixture-control-secret");
     expect(JSON.stringify(config)).not.toContain("GEOIP");

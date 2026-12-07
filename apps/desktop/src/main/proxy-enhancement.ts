@@ -6,7 +6,7 @@ import path from "node:path";
 
 import { session } from "electron";
 
-import { claudeIpv4Endpoint, egressPolicySchema, proxySettingsSchema } from "@ip-guard/electron";
+import { claudeIpEndpoint, egressPolicySchema, proxySettingsSchema } from "@ip-guard/electron";
 import type { EgressPolicy, ProxySettings, ProxyEnhancementState } from "@ip-guard/electron";
 
 import { EnhancementExit } from "./enhancement-exit.ts";
@@ -26,7 +26,14 @@ const settingsFile = () => path.join(guardDataDirectory(), "proxy-settings.json"
 export class ProxyEnhancement {
   private readonly networkPolicies: NetworkPolicies;
   private sourcePort = 0;
-  private probeTargets = exitProbeTargets(claudeIpv4Endpoint);
+  private probeTargets = exitProbeTargets(claudeIpEndpoint);
+  private readonly requestedProbes = new Set<string>();
+  permitProbeSource(sourceUrl: string) {
+    const source = new URL(sourceUrl);
+    const target = source.hostname.replace(/^\[|\]$/gu, "") + ":" + (source.port || 443);
+    this.requestedProbes.add(target);
+    return () => this.requestedProbes.delete(target);
+  }
   constructor(networkPolicies: NetworkPolicies) {
     this.networkPolicies = networkPolicies;
   }
@@ -42,6 +49,22 @@ export class ProxyEnhancement {
   setProbeSource(sourceUrl: string) {
     this.probeTargets = exitProbeTargets(sourceUrl);
   }
+  private modeChange: Promise<void> = Promise.resolve();
+  setIpv6(ipv6: boolean): Promise<void> {
+    const change = this.modeChange.then(() => this.applyIpv6(ipv6));
+    this.modeChange = change.catch(() => undefined);
+    return change;
+  }
+  private async applyIpv6(ipv6: boolean) {
+    if (this.forced.ipv6 === ipv6) return;
+    this.disconnect();
+    if (this.refreshing) await this.refreshing;
+    await this.forced.stop();
+    this.forced.forget();
+    this.forced.ipv6 = ipv6;
+    this.sourceConfirmed = false;
+    await this.refresh();
+  }
   private reservePorts() {
     const ports = this.servers.flatMap((server) => {
       const address = server.address();
@@ -52,6 +75,7 @@ export class ProxyEnhancement {
       ...this.forced.reservedPorts,
       this.sourcePort,
       this.forced.endpoint?.port ?? 0,
+      this.forced.endpoint?.dns?.port ?? 0,
     ]);
   }
   policyChanged() {
@@ -180,7 +204,7 @@ export class ProxyEnhancement {
     let endpoint: ProxyEndpoint;
     if (settings.mode === "manual") endpoint = proxyEndpoint(settings.address);
     else {
-      const resolved = await this.resolver().resolveProxy(claudeIpv4Endpoint);
+      const resolved = await this.resolver().resolveProxy(claudeIpEndpoint);
       endpoint =
         resolved.split(";")[0]?.trim() === "DIRECT"
           ? await this.forced.locate()
@@ -350,7 +374,10 @@ export class ProxyEnhancement {
         const endpoint = this.forced.endpoint;
         if (!endpoint || this.upstream.phase !== "ready") throw new Error("Claude 专用代理未就绪");
         if (!gated) {
-          if (!this.probeTargets.has(target.host + ":" + target.port))
+          if (
+            !this.probeTargets.has(target.host + ":" + target.port) &&
+            !this.requestedProbes.has(target.host + ":" + target.port)
+          )
             throw new Error("检测通道仅用于出口复核");
           return openTunnel(endpoint, target);
         }

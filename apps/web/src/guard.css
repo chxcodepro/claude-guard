@@ -401,7 +401,7 @@ button:active:not(:disabled) {
 }
 .network-panel {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   border: 1px solid var(--g-line);
   border-radius: 14px;
   background: var(--g-panel);
@@ -426,6 +426,7 @@ button:active:not(:disabled) {
   margin-left: 3px;
 }
 .public-ip {
+  overflow-wrap: anywhere;
   font-size: clamp(23px, 2.7vw, 32px);
   letter-spacing: -0.8px;
   font-weight: 550;
@@ -535,16 +536,38 @@ button:active:not(:disabled) {
   margin-left: 7px;
   font-size: 11px;
 }
-.ipv4-fill-row {
+.exit-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.exit-mode-hint {
+  margin: 0;
+  color: var(--g-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.setup-next {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0 23px 22px;
+  color: var(--g-muted);
+  font-size: 12px;
+}
+.ip-fill-row {
   display: flex;
   align-items: stretch;
   gap: 10px;
 }
-.ipv4-fill-row textarea {
+.ip-fill-row textarea {
   flex: 1;
   min-width: 0;
 }
-.ipv4-fill-row .btn {
+.ip-fill-row .btn {
   flex-shrink: 0;
   align-self: flex-start;
 }
@@ -1534,13 +1557,13 @@ textarea::placeholder {
   margin-top: 5px;
 }
 @media (max-width: 580px) {
-  .ipv4-fill-row {
+  .ip-fill-row {
     flex-wrap: wrap;
   }
-  .ipv4-fill-row input {
+  .ip-fill-row textarea {
     flex-basis: 100%;
   }
-  .ipv4-fill-row .btn {
+  .ip-fill-row .btn {
     margin-left: auto;
   }
   .coffee-ipv6 .coffee-metrics {

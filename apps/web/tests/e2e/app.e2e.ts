@@ -23,3 +23,23 @@ test("the dark theme survives a reload", async ({ page }) => {
   await page.reload({ waitUntil: "networkidle" });
   await expect(page.locator("html")).toHaveClass(/\bdark\b/u);
 });
+
+test("IPv6 proxy exit mode is opt-in and exposes matching address sources", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 420, height: 840 });
+  await visit(page, "/");
+  const mode = page.getByRole("switch", { name: "使用代理 IPv6 出口" });
+  await expect(mode).not.toBeChecked();
+  await mode.click();
+  await expect(mode).toBeChecked();
+  await expect(page.getByLabel("允许的公网 IPv6")).toBeVisible();
+  await page.getByLabel("IPv6 校验来源").selectOption("https://api6.ipify.org/");
+  await expect(page.getByRole("button", { name: "获取当前 IPv6" })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("ipv6-narrow.png"), fullPage: true });
+  await mode.click();
+  await expect(page.getByLabel("允许的公网 IPv4")).toBeVisible();
+  await expect(page.getByLabel("IPv4 校验来源")).toHaveValue("https://claude.ai/cdn-cgi/trace");
+  await page.reload({ waitUntil: "networkidle" });
+  await expect(mode).not.toBeChecked();
+});

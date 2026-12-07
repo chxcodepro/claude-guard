@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { ipv4Sources } from "@ip-guard/electron";
+import { ipSources, ipv6Sources } from "@ip-guard/electron";
 
 import {
   destination,
@@ -11,10 +11,12 @@ import {
 
 describe("generic proxy boundary", () => {
   it("allows the selected IPv4 source in the probe listener without opening arbitrary targets", () => {
-    for (const source of ipv4Sources) {
+    for (const source of [...ipSources, ...ipv6Sources]) {
       const url = new URL(source.url),
         targets = exitProbeTargets(source.url);
-      expect(targets.has(url.hostname + ":" + (url.port || 443))).toBe(true);
+      expect(targets.has(url.hostname.replace(/^\[|\]$/gu, "") + ":" + (url.port || 443))).toBe(
+        true,
+      );
       expect(targets.has("unselected.example:443")).toBe(false);
       expect(targets.has(url.hostname + ":8080")).toBe(false);
     }

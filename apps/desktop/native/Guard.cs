@@ -46,7 +46,7 @@ namespace IpGuard {
         string enhancementReason="等待增强出口复核";
         string enhancementPhase="idle";
         volatile bool quit;
-        string currentIp = "", reason = "请先锁定允许的公网 IPv4", checkedAt = "", topology = "";
+        string currentIp = "", reason = "请先锁定允许的公网 IP", checkedAt = "", topology = "";
         int epoch,networkRevision;
         string networkIssue="idle";
         int probeRound,probeAttempt;
@@ -90,7 +90,7 @@ namespace IpGuard {
                 driver=commandGuard.Status(config.commandProtection),commandBlockId=commandBlockId,commandBlockReason=commandBlockReason,commandBlockAppId=commandBlockAppId,
                 online = true,
                 admin = SystemPolicy.Admin, ready = healthy, currentIp = currentIp, adapter = NetworkProbe.Adapter,
-                checking=checking, networkIssue=networkIssue, nativeVersion=BuildInfo.Version, ipSource=config.settings.ipv4Url,
+                checking=checking, networkIssue=networkIssue, nativeVersion=BuildInfo.Version, ipSource=config.settings.ipUrl,
                 probe=new {round=probeRound,attempt=probeAttempt,phase=probePhase},
                 networkAdapters=adapters, watchedAdapter=watchedAdapter, networkAdapterId=config.networkAdapterId,
                 lastChecked = checkedAt, reason = reason, running = sessions.Where(s => !s.stopped && !s.otherModel).Select(s => s.appId).Distinct().ToArray(),
@@ -107,7 +107,7 @@ namespace IpGuard {
                 changed = detection != message; detection = message;
                 if(networkChanged) {networkRevision++;Interlocked.Exchange(ref checkRequested,1);}
             }
-            if(networkChanged && config.rulesLocked) PauseNetwork("网络发生变化，已暂停联网，正在复核 IPv4","checking");
+            if(networkChanged && config.rulesLocked) PauseNetwork("网络发生变化，已暂停联网，正在复核 IP","checking");
             if(networkChanged) lock(state) {enhancementReady=false;enhancementReason="网络已变化，等待增强出口复核";enhancementPhase="idle";}
             if(changed) { Log("info",message); Publish(); }
         }
@@ -172,25 +172,25 @@ namespace IpGuard {
             }
             Publish();
             try {
-                ClaudeProbeResult result=probe.Read(config.settings.ipv4Url,item=>{
+                ClaudeProbeResult result=probe.Read(config.settings.ipUrl,config.settings.ipv6,item=>{
                     if(item.step=="attempt") {
-                        if(item.attempt<1 || item.attempt>BuildInfo.ProbeAttempts) throw new Exception("IPv4 检测次数无效。");
+                        if(item.attempt<1 || item.attempt>BuildInfo.ProbeAttempts) throw new Exception("IP 检测次数无效。");
                         lock(state) probeAttempt=item.attempt;
                         Publish();return;
                     }
                     if(progress!=null) progress(item);
                     if(item.step=="reconnect") {
                         if(item.status=="running") lock(state) {
-                            if(networkIssue=="idle" || networkIssue=="checking") PauseNetwork("IPv4 获取暂未成功，已暂停联网，"+item.detail,"checking");
+                            if(networkIssue=="idle" || networkIssue=="checking") PauseNetwork("IP 获取暂未成功，已暂停联网，"+item.detail,"checking");
                         }
-                        Observe(item.status=="running" ? "IPv4 获取暂未成功，"+item.detail : item.status=="ok" ? "IPv4 检测已恢复" : "IPv4 三次检测未通过");
+                        Observe(item.status=="running" ? "IP 获取暂未成功，"+item.detail : item.status=="ok" ? "IP 检测已恢复" : "IP 三次检测未通过");
                     }
                 }); string ip=result.ip;
                 lock(state) {
                     if(startNetwork!=networkRevision || startEpoch!=epoch) return false;
                     currentIp=ip;checkedAt=result.checkedAt;NetworkProbe.Adapter=result.adapter ?? "";
                 }
-                if(!config.rulesLocked) { lock(state) { healthy=false; reason="IP 未锁定，请先锁定允许的公网 IPv4"; } return false; }
+                if(!config.rulesLocked) { lock(state) { healthy=false; reason="IP 未锁定，请先锁定允许的公网 IP"; } return false; }
                 if(config.egress!=null && egressIssue!="") {lock(state) probePhase="failed";PauseNetwork("固定出口策略未就绪 · "+egressIssue,"ip_unavailable");return false;}
                 if(progress!=null) {
                     try {
@@ -199,21 +199,21 @@ namespace IpGuard {
                         progress(new ProbeProgress("timezone","本机时区",zone.Id=="China Standard Time" ? "warning" : "info","UTC"+(offset<TimeSpan.Zero ? "-" : "+")+offset.Duration().ToString(@"hh\:mm")+" · "+(zone.IsDaylightSavingTime(DateTime.Now) ? zone.DaylightName : zone.StandardName)));
                     } catch(Exception) { progress(new ProbeProgress("timezone","本机时区","unknown","未取得时区信息")); }
                     bool matches=config.settings.expectedIps.Contains(ip);
-                    progress(new ProbeProgress("match","锁定地址",matches ? "ok" : "error",matches ? "IPv4 命中允许列表" : "IPv4 未在允许列表中"));
+                    progress(new ProbeProgress("match","锁定地址",matches ? "ok" : "error",matches ? "IP 命中允许列表" : "IP 未在允许列表中"));
                 }
-                if(!config.settings.expectedIps.Contains(ip)) { lock(state) probePhase="failed";PauseNetwork("公网 IPv4 未在允许列表中，已暂停联网，程序保持运行","ip_changed",true);return false; }
+                if(!config.settings.expectedIps.Contains(ip)) { lock(state) probePhase="failed";PauseNetwork("公网 IP 未在允许列表中，已暂停联网，程序保持运行","ip_changed",true);return false; }
                 lock(state) {
                     if(startEpoch!=epoch || startNetwork!=networkRevision) return false;
                     foreach(Target t in config.apps.Where(t=>t.enabled && sessions.Any(s=>s.appId==t.id && !s.stopped && !s.otherModel))) SystemPolicy.Block(t,t.enhanced && !commandGuard.Live);
                     bool resumed=networkIssue!="idle" && sessions.Any(s=>!s.stopped && !s.otherModel);
                     healthy=true;reason="";networkIssue="idle";probePhase="passed";lastVerified=Stopwatch.GetTimestamp();
                     if(config.commandProtection) commandGuard.Allow(enhancementReady);
-                    if(resumed) Log("info","IPv4 已命中允许列表，受保护程序已恢复联网");
+                    if(resumed) Log("info","IP 已命中允许列表，受保护程序已恢复联网");
                 }
                 return true;
             } catch(Exception e) {
                 lock(state) { checkedAt=DateTimeOffset.Now.ToString("o");probePhase="failed"; }
-                PauseNetwork("公网 IPv4 校验失败，已暂停联网 · "+e.GetBaseException().Message,"ip_unavailable");return false;
+                PauseNetwork("公网 IP 校验失败，已暂停联网 · "+e.GetBaseException().Message,"ip_unavailable");return false;
             } finally { lock(state) {checking=false;if(probePhase=="checking") probePhase="failed";} nextCheck = Interlocked.Exchange(ref checkRequested,0)==1 ? DateTime.MinValue : DateTime.UtcNow.AddSeconds(config.settings.intervalSeconds); Publish(); }
         }
         Target Find(string id) {
@@ -292,7 +292,7 @@ namespace IpGuard {
             lock(state) {
             if(t.enhanced) {RequireCommandChangesClosed(t.id);StopTarget(t.id);if(config.commandProtection) StopCommandGuard();}
             bool canUseOtherModel=ClaudeCodeScope.IsCli(t) && t.apiScope!="claude" && !t.enhanced;
-            if(enabled && !config.rulesLocked && !canUseOtherModel) throw new Exception("请先锁定允许的公网 IPv4，再启用程序防护。");
+            if(enabled && !config.rulesLocked && !canUseOtherModel) throw new Exception("请先锁定允许的公网 IP，再启用程序防护。");
             SystemPolicy.RequireAdmin(); StopTarget(t.id);
             if(enabled) {
                 Data.Validate(config.settings,canUseOtherModel); Data.Validate(t, true); RequireClosed(t); SystemPolicy.FirewallHealthy();
@@ -407,8 +407,8 @@ namespace IpGuard {
                     if(config.rulesLocked) throw new Exception("IP 已锁定，请先取消锁定再修改。");
                     Settings s = Data.Json().Deserialize<Settings>(Data.Json().Serialize(input["settings"])); Data.Validate(s);
                     Data.Save(new Config { settings=s, apps=config.apps, autostart=config.autostart, egress=config.egress, rulesLocked=true, networkAdapterId=config.networkAdapterId, networkAdapterName=config.networkAdapterName,commandProtection=config.commandProtection });
-                    lock(state) { config.settings = s; config.rulesLocked = true; healthy = false; currentIp = ""; reason = "正在校验锁定的公网 IPv4"; }
-                    Log("info", "允许的公网 IPv4 已锁定"); Check();
+                    lock(state) { config.settings = s; config.rulesLocked = true; healthy = false; currentIp = ""; reason = "正在校验锁定的公网 IP"; }
+                    Log("info", "允许的公网 IP 已锁定"); Check();
                 } else if(action == "unlock") {
                     if(!config.rulesLocked) return Snapshot();
                     Data.Save(new Config { settings=config.settings, apps=config.apps, autostart=config.autostart, egress=config.egress, rulesLocked=false, networkAdapterId=config.networkAdapterId, networkAdapterName=config.networkAdapterName,commandProtection=config.commandProtection });
@@ -491,7 +491,7 @@ namespace IpGuard {
                         bool cli=ClaudeCodeScope.IsCli(t);
                         if(t.enhanced && !cli) commandGuard.RequireRoot(t.path);
                         if(PathIssue(t)!="") throw new Exception(PathIssue(t));
-                        if(!config.rulesLocked && (!cli || t.apiScope=="claude" || t.enhanced)) throw new Exception("请先锁定允许的公网 IPv4。");
+                        if(!config.rulesLocked && (!cli || t.apiScope=="claude" || t.enhanced)) throw new Exception("请先锁定允许的公网 IP。");
                         if(!t.enabled) throw new Exception("请先启用该程序的防护。");
                         Data.Validate(t, true);
                         if(PackagePolicy.Find(t.path)!=null) Background(() => {
@@ -629,7 +629,7 @@ namespace IpGuard {
                             commandGuard.RequireRoot(target.path);
                         }
                         writer.WriteLine(Data.Json().Serialize(new { type="context", name=target.name, expectedIps=config.settings.expectedIps }));
-                        if(!config.rulesLocked && !other) throw new Exception("请先锁定允许的公网 IPv4。");
+                        if(!config.rulesLocked && !other) throw new Exception("请先锁定允许的公网 IP。");
                         if(PackagePolicy.Find(target.path)!=null) {
                             if(!request.ContainsKey("package") || !(bool)request["package"]) throw new Exception("请通过 Desktop 原快捷方式或 IP Guard 的启动按钮打开安装包。");
                             Win32.ProcessInfo existing=PackagePolicy.OpenTarget(target,Convert.ToUInt32(request["pid"]),Convert.ToUInt32(request["tid"]));
@@ -667,7 +667,7 @@ namespace IpGuard {
                             if(session.stopped || (!other && (session.epoch!=epoch || (!healthy && !inherited)))) throw new Exception("启动许可已撤销。");
                             if(!other) SystemPolicy.Block(target,!healthy);writer.WriteLine("run");
                         }
-                        if(other) Log("info",target.name+" · 已启动，使用原网络，未加入 IPv4 防护");
+                        if(other) Log("info",target.name+" · 已启动，使用原网络，未加入 IP 防护");
                     }
                     if(!inherited && !session.otherModel) Log("info", target.name + " · 校验通过，已启动"); Publish();
                     Task<string> alive = Task.Factory.StartNew(() => reader.ReadLine(),CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);

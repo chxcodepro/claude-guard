@@ -1,15 +1,25 @@
+import { Resolver } from "node:dns/promises";
 import { createConnection, isIP } from "node:net";
 import type { Socket } from "node:net";
 
 import { SocksClient } from "socks";
 
-export type ProxyEndpoint = { protocol: "http" | "socks5"; host: string; port: number };
+import { publicIPv6Schema, exitIpSchema } from "@ip-guard/electron";
+
+export type ProxyEndpoint = {
+  protocol: "http" | "socks5";
+  host: string;
+  port: number;
+  dns?: { port: number; ipv6: boolean };
+};
 export function exitProbeTargets(sourceUrl: string): Set<string> {
   const source = new URL(sourceUrl);
   return new Set([
     "claude.ai:443",
     "myip.ipip.net:443",
-    source.hostname + ":" + (source.port || 443),
+    "api6.ipify.org:443",
+    "one.one.one.one:443",
+    source.hostname.replace(/^\[|\]$/gu, "") + ":" + (source.port || 443),
   ]);
 }
 export function proxyEndpoint(address: string): ProxyEndpoint {
@@ -50,14 +60,23 @@ export function destination(authority: string): { host: string; port: number } {
   const port = Number(authority.slice(authority.lastIndexOf(":") + 1));
   if (!host || port < 1 || port > 65535 || !Number.isInteger(port) || host.length > 253)
     throw new Error("代理目标无效");
-  if (isIP(host) === 6 && host !== "::1")
-    throw new Error("增强通道仅支持 IPv4、IPv6 本机回环与远程域名解析");
+  if (isIP(host) === 6 && host !== "::1" && !publicIPv6Schema.safeParse(host).success)
+    throw new Error("IPv6 目标须为公网地址或本机回环");
   return { host, port };
 }
 export async function openTunnel(
   proxy: ProxyEndpoint,
   target: { host: string; port: number },
 ): Promise<Socket> {
+  if (proxy.dns && !isIP(target.host)) {
+    // Mihomo preserves proxy domains after rule matching; its private DNS fixes the actual target family.
+    const resolver = new Resolver({ timeout: 4500, tries: 1 });
+    resolver.setServers([`127.0.0.1:${proxy.dns.port}`]);
+    const addresses = await (proxy.dns.ipv6
+      ? resolver.resolve6(target.host)
+      : resolver.resolve4(target.host));
+    target = { ...target, host: exitIpSchema(proxy.dns.ipv6).parse(addresses[0]) };
+  }
   if (proxy.protocol === "socks5") {
     const result = await SocksClient.createConnection({
       command: "connect",
@@ -98,7 +117,7 @@ export async function openTunnel(
     socket.on("data", data);
     socket.setTimeout(8000, timeout);
     socket.once("connect", () => {
-      const authority = `${target.host}:${target.port}`;
+      const authority = `${isIP(target.host) === 6 ? `[${target.host}]` : target.host}:${target.port}`;
       socket.write(
         `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\nConnection: keep-alive\r\n\r\n`,
       );
