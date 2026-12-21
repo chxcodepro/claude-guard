@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { copyFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Server, Socket } from "node:net";
+import os from "node:os";
 import path from "node:path";
 
 import { z } from "zod";
@@ -28,6 +29,7 @@ import {
   argumentWords,
   executablePath,
   isPosixCli,
+  launcherCommands,
   posixDataDirectory,
   readOptionalJson,
   writePrivate,
@@ -63,6 +65,10 @@ interface PosixProbe {
 }
 export class PosixGuard extends EventEmitter<{ snapshot: [Snapshot]; identity: [string] }> {
   readonly platform = process.platform === "darwin" ? "darwin" : "linux";
+  private readonly wsl =
+    process.platform === "linux" && process.env.WSL_DISTRO_NAME
+      ? { distribution: process.env.WSL_DISTRO_NAME, user: os.userInfo().username }
+      : undefined;
   error = "";
   private data: z.infer<typeof configurationSchema> = {
     locked: false,
@@ -168,7 +174,7 @@ export class PosixGuard extends EventEmitter<{ snapshot: [Snapshot]; identity: [
       ...target,
       pathIssue: "",
       isClaudeCode: isPosixCli(target.path),
-      launcherPath: launcherPath(target.id),
+      launcherCommands: launcherCommands(launcherPath(target.id), this.wsl),
     }));
     this.snapshot.running = [
       ...new Set([...this.sessions.values()].filter((s) => s.guarded).map((s) => s.appId)),

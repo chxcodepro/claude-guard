@@ -10,12 +10,36 @@ import { macAdapters } from "./posix-network.ts";
 import {
   argumentWords,
   isPosixCli,
+  launcherCommands,
+  executablePath,
   shellArgument,
   posixAutostart,
   posixAutostartEnabled,
 } from "./posix-platform.ts";
 
 describe("POSIX launch arguments", () => {
+  it("starts the managed launcher in a tmux window in the current project", () => {
+    const commands = launcherCommands("/Users/Lee/Library/Application Support/IPGuard/a.command");
+    expect(commands.terminal).toBe("'/Users/Lee/Library/Application Support/IPGuard/a.command'");
+    expect(commands.tmux).toBe(
+      "tmux new-window -c \"$PWD\" /bin/sh '/Users/Lee/Library/Application Support/IPGuard/a.command'",
+    );
+    expect(commands.powerShell).toBeUndefined();
+  });
+  it("targets the WSL distro and user that own the broker and quotes PowerShell literals", () => {
+    const file = "/home/lee/it's my $project/a.sh";
+    const commands = launcherCommands(file, { distribution: "Ubuntu Work", user: "lee" });
+    expect(commands.powerShell).toBe(
+      "wsl.exe --distribution 'Ubuntu Work' --user 'lee' --exec '/home/lee/it''s my $project/a.sh'",
+    );
+    expect(
+      launcherCommands(file, { distribution: "Ubuntu\nexit", user: "lee" }).powerShell,
+    ).toBeUndefined();
+  });
+  it("rejects shell snippets and directories pasted as program paths", async () => {
+    await expect(executablePath("claude --resume")).rejects.toThrow("绝对路径");
+    await expect(executablePath(process.cwd())).rejects.toThrow("可执行文件");
+  });
   it("keeps a disconnected macOS adapter present even when it has no address", () => {
     const adapters = macAdapters(
       "lo0: flags=8049<UP,LOOPBACK,RUNNING> mtu 16384\nen0: flags=8863<UP,BROADCAST,RUNNING> mtu 1500\n status: inactive\nen1: flags=8863<UP,BROADCAST,RUNNING> mtu 1500\n status: active\n",

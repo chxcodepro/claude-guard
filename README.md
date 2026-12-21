@@ -48,6 +48,15 @@
 
 Linux / macOS 预览包使用手动更新，从 Releases 下载后替换。Linux 在 Ubuntu 22.04 x64、macOS 在 15 的 arm64 / x64 临时宿主验证；其他发行版和系统版本仍待验证。macOS 当前使用 ad-hoc 开发签名，Developer ID、公证和系统网络扩展授权另行配置，打开时可能出现系统批准提示。
 
+### 在 iTerm、tmux 和 WSL 里使用 Claude Code
+
+在运行 Claude 的系统和用户下打开 IP Guard，核对并锁定该环境的公网出口。在「受保护程序 → 添加程序」选择 Claude Code。若预设未找到，在平时使用的终端运行 `command -v claude`，把返回的绝对路径粘贴到「程序路径」。只填文件路径，参数另填。添加后开启防护，保持 IP Guard 运行。
+
+- **macOS / iTerm + tmux**　在当前窗格的项目目录执行「复制终端启动命令」得到的命令，或在已连接的 tmux 会话里执行「复制 tmux 新窗口命令」得到的命令。新窗口以当前目录启动，可在命令末尾追加 `--resume` 等参数。已有 Claude 会话需重启才会受管。
+- **Windows / PowerShell + WSL**　在 PowerShell 用 `wsl.exe --list --verbose` 确认发行版。使用支持 [Linux 图形应用的 WSL 2](https://learn.microsoft.com/zh-cn/windows/wsl/tutorials/gui-apps)，在安装了 Linux 版 Claude 的同一发行版、同一用户下运行 Linux x64 预览版。检测到 `WSL_DISTRO_NAME` 时，程序行提供「复制 PowerShell 启动命令」，粘贴到 PowerShell 即可调用该发行版和用户的受管入口。若已进入 WSL，直接在项目目录使用「复制终端启动命令」。依赖交互式 shell 初始化的 Node 或代理环境也建议用后一种方式。
+
+Windows 版无法通过添加 `wsl.exe`、PowerShell 或终端程序接管 Linux 内的进程。未运行 Linux 版守护时，WSL 内直接执行的 `claude` 不受保护。受管命令仅保护经过受管代理的连接，首次启动请在程序行核对运行状态和会话模型范围。
+
 ## Windows 下载与运行要求
 
 从 [Releases](https://github.com/chxcodepro/ip-guard/releases/latest) 获取安装文件：
@@ -95,7 +104,9 @@ Linux / macOS 预览包使用手动更新，从 Releases 下载后替换。Linux
 
 ### IP 显示
 
-地址默认脱敏，IPv4 保留前两段，例如 `203.0.•••.•••`；IPv6 保留前两组。点击眼睛按钮可显示或隐藏完整地址，覆盖总览、允许地址、诊断与历史及启动浮窗。隐藏状态下，允许地址表单保留真实草稿，可获取并锁定地址；手动编辑前先点击「显示 IP」。
+地址默认脱敏，IPv4 保留前两段，例如 `203.0.•••.•••`，IPv6 保留前两组。点击眼睛按钮可显示或隐藏完整地址，覆盖总览、允许地址、诊断与历史及启动浮窗。
+
+获取地址后，点击允许地址输入框或「编辑」即可修改地址、删除某一行，点「清空」可删除全部草稿。默认隐藏 IP 时，仅在编辑期间显示框内的完整地址，移开焦点后恢复脱敏。已锁定的规则需先取消锁定，修改后重新锁定才会保存并生效。
 
 窗口重新打开或隐藏后恢复脱敏，显示状态保持在当前窗口内。脱敏只作用于显示层，检测、比对和配置保存继续使用真实地址。
 

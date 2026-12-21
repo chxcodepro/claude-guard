@@ -218,7 +218,7 @@ function RuleForm({
   const savedIps = settings.expectedIps.join("\n");
   const [draft, setDraft] = useState({
     expectedIps: savedIps,
-    intervalSeconds: settings.intervalSeconds,
+    intervalSeconds: String(settings.intervalSeconds),
     ipUrl: settings.ipUrl,
     ipv6: settings.ipv6,
   });
@@ -227,10 +227,28 @@ function RuleForm({
   );
   const [error, setError] = useState("");
   const [fetching, setFetching] = useState(false);
+  const addressField = useRef<HTMLTextAreaElement>(null);
+  const [editingAddresses, setEditingAddresses] = useState(false);
+  const frozen = locked || busy || fetching;
+  const showAddresses = ipsVisible || (editingAddresses && !frozen);
+  useEffect(() => {
+    const conceal = () => {
+      if (document.hidden) {
+        addressField.current?.blur();
+        setEditingAddresses(false);
+      }
+    };
+    document.addEventListener("visibilitychange", conceal);
+    return () => document.removeEventListener("visibilitychange", conceal);
+  }, []);
+  const changeAddresses = (expectedIps: string) => {
+    setDraft({ ...draft, expectedIps });
+    setError("");
+  };
   useEffect(() => {
     setDraft({
       expectedIps: savedIps,
-      intervalSeconds: settings.intervalSeconds,
+      intervalSeconds: String(settings.intervalSeconds),
       ipUrl: settings.ipUrl,
       ipv6: settings.ipv6,
     });
@@ -238,9 +256,10 @@ function RuleForm({
   }, [locked, savedIps, settings.intervalSeconds, settings.ipUrl, settings.ipv6]);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (locked || fetching || busy || !available) return;
+    if (frozen || !available || !draft.intervalSeconds) return;
     const parsed = settingsSchema.safeParse({
       ...draft,
+      intervalSeconds: Number(draft.intervalSeconds),
       expectedIps: [...new Set(draft.expectedIps.split(/[\s,，;；]+/u).filter(Boolean))],
     });
     if (!parsed.success) {
@@ -282,7 +301,7 @@ function RuleForm({
             className="guard-switch"
             aria-checked={draft.ipv6}
             aria-describedby="ipv6-exit-hint"
-            disabled={locked || busy || fetching}
+            disabled={frozen}
             onClick={() => {
               setDraft({ ...draft, ipv6: !draft.ipv6, expectedIps: "", ipUrl: claudeIpEndpoint });
               setCustomSource(false);
@@ -302,7 +321,7 @@ function RuleForm({
         <select
           id="ip-source"
           value={customSource ? "custom" : draft.ipUrl}
-          disabled={locked || busy || fetching}
+          disabled={frozen}
           onChange={(event) => {
             const custom = event.target.value === "custom";
             setCustomSource(custom);
@@ -327,7 +346,7 @@ function RuleForm({
             autoComplete="off"
             spellCheck={false}
             maxLength={2048}
-            readOnly={locked || busy || fetching}
+            readOnly={frozen}
             placeholder="https://example.com/ip"
             value={draft.ipUrl}
             onChange={(event) => setDraft({ ...draft, ipUrl: event.target.value })}
@@ -336,31 +355,59 @@ function RuleForm({
         </div>
       )}
       <div className="form-row">
-        <label htmlFor="expected-ip">允许的公网 {draft.ipv6 ? "IPv6" : "IPv4"}</label>
+        <div className="address-heading">
+          <label htmlFor="expected-ip">允许的公网 {draft.ipv6 ? "IPv6" : "IPv4"}</label>
+          {locked ? (
+            <span className="muted">取消锁定后可编辑</span>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="text-btn"
+                aria-label="编辑地址"
+                disabled={frozen}
+                onClick={() => addressField.current?.focus()}
+              >
+                <Pencil size={13} />
+                编辑
+              </button>
+              <button
+                type="button"
+                className="text-btn clear-addresses"
+                aria-label="清空地址"
+                disabled={frozen || !draft.expectedIps}
+                onClick={() => changeAddresses("")}
+              >
+                <Trash2 size={13} />
+                清空
+              </button>
+            </>
+          )}
+        </div>
         <div className="ip-fill-row">
           <textarea
+            ref={addressField}
             id="expected-ip"
             autoComplete="off"
             spellCheck={false}
             rows={3}
             maxLength={4096}
             className="mono"
-            readOnly={locked || busy || fetching || !ipsVisible}
-            placeholder={
-              ipsVisible
-                ? `每行一个 ${draft.ipv6 ? "IPv6" : "IPv4"}，也可用逗号分隔`
-                : "显示 IP 后可填写多个地址"
-            }
-            value={formatIPText(draft.expectedIps, ipsVisible)}
+            disabled={busy || fetching}
+            readOnly={locked}
+            placeholder={`每行一个 ${draft.ipv6 ? "IPv6" : "IPv4"}，也可用逗号分隔`}
+            value={formatIPText(draft.expectedIps, showAddresses)}
+            onFocus={() => setEditingAddresses(!frozen)}
+            onBlur={() => setEditingAddresses(false)}
             onChange={(e) => {
-              if (ipsVisible) setDraft({ ...draft, expectedIps: e.target.value });
+              if (showAddresses) changeAddresses(e.target.value);
             }}
             required
           />
           <button
             type="button"
             className="btn"
-            disabled={locked || !onFetch || busy || fetching}
+            disabled={frozen || !onFetch}
             onClick={() => void fetchAddress()}
           >
             {fetching ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />}
@@ -373,12 +420,17 @@ function RuleForm({
         <div className="input-unit">
           <input
             id="interval"
-            type="number"
-            min={1}
-            max={60}
-            readOnly={locked || busy || fetching}
+            type="text"
+            inputMode="numeric"
+            placeholder="1–60"
+            title="请输入 1–60 的整数"
+            readOnly={frozen}
             value={draft.intervalSeconds}
-            onChange={(e) => setDraft({ ...draft, intervalSeconds: Number(e.target.value) })}
+            onChange={(event) => {
+              const intervalSeconds = event.target.value.replace(/^0+/u, "");
+              if (/^\d*$/u.test(intervalSeconds) && Number(intervalSeconds) <= 60)
+                setDraft({ ...draft, intervalSeconds });
+            }}
             required
           />
           <span>秒</span>
@@ -407,7 +459,11 @@ function RuleForm({
             {busy ? <LoaderCircle className="spin" size={15} /> : <Unlock size={15} />}取消锁定
           </button>
         ) : (
-          <button className="btn primary" type="submit" disabled={busy || fetching || !available}>
+          <button
+            className="btn primary"
+            type="submit"
+            disabled={frozen || !available || !draft.intervalSeconds}
+          >
             {busy ? <LoaderCircle className="spin" size={15} /> : <Lock size={15} />}锁定
           </button>
         )}
@@ -417,6 +473,7 @@ function RuleForm({
 }
 function AddDialog({
   apps,
+  portable,
   busy,
   canAdd,
   onClose,
@@ -424,10 +481,11 @@ function AddDialog({
   onPick,
 }: {
   apps: ProtectedApp[];
+  portable: boolean;
   busy: boolean;
   canAdd: boolean;
   onClose: () => void;
-  onAdd: (app: ProtectedApp) => Promise<void>;
+  onAdd: (app: ProtectedApp, onFailure: (message: string) => void) => Promise<void>;
   onPick: () => Promise<string | undefined>;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -437,14 +495,23 @@ function AddDialog({
   const [presets, setPresets] = useState<AppPreset[]>([]);
   const [finding, setFinding] = useState(true);
   const [presetError, setPresetError] = useState("");
+  const [addError, setAddError] = useState("");
   const [selected, setSelected] = useState("");
   const alreadyAdded = (value: string) =>
     Boolean(value) &&
-    apps.some(
-      (app) =>
-        app.path.replaceAll("/", "\\").toLowerCase() === value.replaceAll("/", "\\").toLowerCase(),
+    apps.some((app) =>
+      portable
+        ? app.path === value
+        : app.path.replaceAll("/", "\\").toLowerCase() ===
+          value.replaceAll("/", "\\").toLowerCase(),
     );
   const duplicate = alreadyAdded(path);
+  const pathError =
+    portable && path && !path.startsWith("/")
+      ? "请粘贴以 / 开头的绝对路径，启动参数请单独填写"
+      : !portable && /(?:^|[\\/])wsl(?:host)?\.exe$/iu.test(path)
+        ? "Windows 版无法通过此程序管理 WSL 内的 Claude，请在对应发行版中添加。"
+        : "";
   useEffect(() => {
     ref.current?.showModal();
     let alive = true;
@@ -470,6 +537,7 @@ function AddDialog({
   const pick = async () => {
     const selected = await onPick();
     if (selected) {
+      setAddError("");
       setPath(selected);
       setSelected("");
       setName(
@@ -490,18 +558,22 @@ function AddDialog({
       }}
     >
       <form
+        onChange={() => setAddError("")}
         onSubmit={(event) => {
           event.preventDefault();
-          if (!canAdd || busy || duplicate) return;
-          void onAdd({
-            id: crypto.randomUUID(),
-            name,
-            path,
-            arguments: args,
-            apiScope: "auto",
-            enhanced: false,
-            enabled: false,
-          });
+          if (!canAdd || busy || duplicate || pathError) return;
+          void onAdd(
+            {
+              id: crypto.randomUUID(),
+              name,
+              path,
+              arguments: args,
+              apiScope: "auto",
+              enhanced: false,
+              enabled: false,
+            },
+            setAddError,
+          );
         }}
       >
         <header>
@@ -527,6 +599,7 @@ function AddDialog({
                   disabled={busy || preset.status !== "ready" || alreadyAdded(preset.path)}
                   title={preset.path || preset.message}
                   onClick={() => {
+                    setAddError("");
                     setPath(preset.path);
                     setName(preset.name);
                     setArgs("");
@@ -568,8 +641,16 @@ function AddDialog({
                 id="exe-path"
                 value={path}
                 title={path}
-                readOnly
-                placeholder="选择程序文件"
+                readOnly={!portable || busy}
+                placeholder={portable ? "粘贴绝对路径或浏览" : "选择程序文件"}
+                maxLength={1024}
+                aria-describedby="program-path-help"
+                aria-invalid={Boolean(pathError)}
+                onChange={(event) => {
+                  setPath(event.target.value);
+                  if (!name || selected) setName("Claude Code");
+                  setSelected("");
+                }}
                 required
               />
               <button type="button" className="btn" onClick={() => void pick()} disabled={busy}>
@@ -577,6 +658,21 @@ function AddDialog({
                 浏览
               </button>
             </div>
+            <p id="program-path-help" className="exit-mode-hint">
+              {portable ? (
+                <>
+                  在 iTerm、tmux 或 WSL 中运行 <code>command -v claude</code>
+                  ，粘贴返回的路径。开启防护后，从程序行复制启动命令。
+                </>
+              ) : (
+                "使用 PowerShell + WSL？请在运行 Claude 的 WSL 2 发行版内打开 Linux 版 IP Guard，添加并启用 Claude Code，再复制 PowerShell 启动命令。"
+              )}
+            </p>
+            {pathError && (
+              <span className="form-error" role="alert">
+                {pathError}
+              </span>
+            )}
           </div>
           <div className="form-row">
             <label htmlFor="app-name">显示名称</label>
@@ -599,6 +695,11 @@ function AddDialog({
               maxLength={4096}
             />
           </div>
+          {addError && (
+            <div role="alert" className="form-error">
+              {addError}
+            </div>
+          )}
         </div>
         <footer>
           <button type="button" className="btn" onClick={onClose}>
@@ -608,7 +709,7 @@ function AddDialog({
             type="submit"
             className="btn primary"
             title={canAdd ? undefined : "等待可用的桌面守护"}
-            disabled={!path || !name || busy || !canAdd || duplicate}
+            disabled={!path || !name || busy || !canAdd || duplicate || Boolean(pathError)}
           >
             {busy ? <LoaderCircle size={15} className="spin" /> : <Plus size={15} />}
             {duplicate ? "已添加" : "添加"}
@@ -616,6 +717,22 @@ function AddDialog({
         </footer>
       </form>
     </dialog>
+  );
+}
+
+function CopyCommand({ label, command }: { label: string; command: string }) {
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(command);
+      toast.success("启动命令已复制");
+    } catch {
+      toast.error("无法写入剪贴板，请检查剪贴板权限后重试");
+    }
+  };
+  return (
+    <button type="button" className="text-btn" onClick={() => void copy()}>
+      {label}
+    </button>
   );
 }
 
@@ -882,17 +999,25 @@ export function GuardApp() {
                       )}
                     </div>
                   )}
-                  {portable && target.launcherPath && (
-                    <button
-                      className="text-btn"
-                      onClick={() =>
-                        void navigator.clipboard
-                          .writeText(`'${target.launcherPath?.replaceAll("'", "'\\''")}'`)
-                          .then(() => toast.success("受管终端命令已复制"))
-                      }
-                    >
-                      复制终端启动命令
-                    </button>
+                  {portable && target.launcherCommands && (
+                    <div className="launcher-commands">
+                      <CopyCommand
+                        label="复制终端启动命令"
+                        command={target.launcherCommands.terminal}
+                      />
+                      {target.isClaudeCode && (
+                        <CopyCommand
+                          label="复制 tmux 新窗口命令"
+                          command={target.launcherCommands.tmux}
+                        />
+                      )}
+                      {target.isClaudeCode && target.launcherCommands.powerShell && (
+                        <CopyCommand
+                          label="复制 PowerShell 启动命令"
+                          command={target.launcherCommands.powerShell}
+                        />
+                      )}
+                    </div>
                   )}
                   {portable && target.isClaudeCode && (
                     <label className="app-enhancement">
@@ -1506,12 +1631,13 @@ export function GuardApp() {
       {adding && (
         <AddDialog
           apps={snapshot.apps}
+          portable={portable}
           busy={busy}
           canAdd={available}
           onClose={() => setAdding(false)}
           onPick={async () => (await invoke({ action: "pick" }))?.selectedPath}
-          onAdd={async (target) => {
-            const result = await invoke({ action: "add", app: target });
+          onAdd={async (target, onFailure) => {
+            const result = await invoke({ action: "add", app: target }, onFailure);
             if (result?.snapshot) {
               setAdding(false);
               toast.success("已添加，开启开关后接管启动");

@@ -7,6 +7,7 @@ import {
   readFile,
   realpath,
   rename,
+  stat,
   unlink,
   writeFile,
 } from "node:fs/promises";
@@ -24,6 +25,20 @@ export const posixSocketPath = () =>
 export const posixBrowserSocketPath = () =>
   path.join(path.dirname(posixSocketPath()), "browser.sock");
 export const shellArgument = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+export function launcherCommands(file: string, wsl?: { distribution: string; user: string }) {
+  const terminal = shellArgument(file);
+  // Two arguments make tmux execute sh directly, preserving spaces in the launcher path.
+  const tmux = 'tmux new-window -c "$PWD" /bin/sh ' + terminal;
+  const literal = (value: string) => "'" + value.replaceAll("'", "''") + "'";
+  const powerShell =
+    wsl &&
+    [wsl.distribution, wsl.user, file].every(
+      (value) => value.length > 0 && !/["\r\n\0\u2018-\u201b]/u.test(value),
+    )
+      ? `wsl.exe --distribution ${literal(wsl.distribution)} --user ${literal(wsl.user)} --exec ${literal(file)}`
+      : undefined;
+  return { terminal, tmux, powerShell };
+}
 export function argumentWords(text: string): string[] {
   if (text.includes("\0")) throw new Error("启动参数包含无效字符");
   const words: string[] = [];
@@ -67,8 +82,11 @@ export function argumentWords(text: string): string[] {
   if (present) words.push(word);
   return words;
 }
+class InvalidExecutable extends Error {}
 export async function executablePath(input: string): Promise<string> {
-  let file = path.resolve(input);
+  if (!path.isAbsolute(input) || /[\r\n\0]/u.test(input))
+    throw new InvalidExecutable("请填写程序的绝对路径，启动参数请单独填写");
+  let file = input;
   if (process.platform === "darwin" && file.endsWith(".app")) {
     await access(file);
     const { stdout } = await execute(
@@ -81,6 +99,7 @@ export async function executablePath(input: string): Promise<string> {
     file = path.join(file, "Contents/MacOS", name);
   }
   file = await realpath(file);
+  if (!(await stat(file)).isFile()) throw new InvalidExecutable("请选择可执行文件");
   await access(file, constants.X_OK);
   return file;
 }
@@ -100,7 +119,7 @@ export async function posixPresets() {
       name: "Claude Code（npm）",
       files: (process.env.PATH || "")
         .split(path.delimiter)
-        .filter(Boolean)
+        .filter((dir) => path.isAbsolute(dir))
         .map((dir) => path.join(dir, "claude")),
     },
     {
@@ -125,10 +144,11 @@ export async function posixPresets() {
             message: "",
           };
         } catch (error) {
+          if (error instanceof InvalidExecutable) continue;
           if (
             !error ||
             typeof error !== "object" ||
-            !["ENOENT", "EACCES"].includes(String(Reflect.get(error, "code")))
+            !["ENOENT", "ENOTDIR", "EACCES"].includes(String(Reflect.get(error, "code")))
           )
             throw error;
         }

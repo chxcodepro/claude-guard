@@ -62,7 +62,7 @@ export { programProtectionStatus } from "./program-protection-status.ts";
 export { extensionVersionSchema, isNewerExtensionVersion } from "./extension-version.ts";
 export { claudeDesktopFamilies, isClaudeDesktopPath } from "./claude-desktop.ts";
 
-export const nativeVersion = "0.16.0";
+export const nativeVersion = "0.16.1";
 export const nativeProtocol = 23;
 export const browserExtensionId = "blmgamidelconfabgilaacbkokomegep";
 export const browserHostName = "com.ipguard.browser";
@@ -259,7 +259,13 @@ export const snapshotSchema = z.object({
     appSchema.extend({
       pathIssue: z.string(),
       isClaudeCode: z.boolean(),
-      launcherPath: z.string().optional(),
+      launcherCommands: z
+        .object({
+          terminal: z.string(),
+          tmux: z.string(),
+          powerShell: z.string().optional(),
+        })
+        .optional(),
     }),
   ),
   logs: z.array(logSchema),
